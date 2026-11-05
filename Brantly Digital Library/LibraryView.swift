@@ -135,8 +135,16 @@ struct LibraryView: View {
                              ? "Choose a markup tool and color, then drag over text to mark passages continuously. Choose Select to stop. Add page notes from the notebook."
                              : "This file is stored in your library. In-app reading and conversion for this browser.format are not available yet.")
                             .font(.callout).foregroundStyle(.secondary)
-                        Button("Export citation (RIS)…") {
-                            RISExporter.export(book) { library.errorMessage = $0 }
+                        HStack {
+                            Menu("Copy citation") {
+                                ForEach(CitationStyle.allCases) { style in
+                                    Button(style.rawValue) { CitationFormatter.copy([book], style: style) }
+                                }
+                            }
+                            .fixedSize()
+                            Button("Export citation (RIS)…") {
+                                RISExporter.export(book) { library.errorMessage = $0 }
+                            }
                         }
                         Button("Edit metadata") { browser.editing = book }
                         Button("Remove from library", role: .destructive) { browser.removing = book }

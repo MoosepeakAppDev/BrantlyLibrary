@@ -93,6 +93,11 @@ struct ResearchWorkspaceView: View {
                 Text("Research workspace").font(.title2.bold())
                 Spacer()
                 Menu("Export \(exportSources.count) sources") {
+                    Section("Copy bibliography") {
+                        ForEach(CitationStyle.allCases) { style in
+                            Button(style.rawValue) { CitationFormatter.copy(exportSources, style: style) }
+                        }
+                    }
                     Button("RIS…") { RISExporter.export(exportSources) { library.errorMessage = $0 } }
                     Button("BibTeX…") { ResearchUtilities.exportBibTeX(exportSources) { library.errorMessage = $0 } }
                     Button("Evidence matrix (CSV)…") { ResearchUtilities.exportMatrix(exportSources) { library.errorMessage = $0 } }
@@ -307,6 +312,11 @@ struct ResearchWorkspaceView: View {
             TableColumn("Research") { book in
                 Menu("Details") {
                     Button("Edit citation metadata") { metadataEditing = book }
+                    Menu("Copy citation") {
+                        ForEach(CitationStyle.allCases) { style in
+                            Button(style.rawValue) { CitationFormatter.copy([book], style: style) }
+                        }
+                    }
                     Button("Notes & evidence") { editing = book }
                     ForEach(book.alternateDocuments) { file in
                         Button("Open version: " + file.title) { open(file.book(relativeTo: book)) }

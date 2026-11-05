@@ -12,6 +12,7 @@ struct ResearchNotebookView: View {
     @State private var status = ""
     @State private var task: Task<Void, Never>?
     @State private var editing: NotebookEntry?
+    @AppStorage("citationStyle") private var citationStyle = CitationStyle.apa
 
     private var entries: [NotebookEntry] { library.notebook(collection) }
 
@@ -30,6 +31,10 @@ struct ResearchNotebookView: View {
                     }
                     Text(status).font(.caption).foregroundStyle(.secondary)
                     Spacer()
+                    Picker("References", selection: $citationStyle) {
+                        ForEach(CitationStyle.allCases) { Text($0.shortName).tag($0) }
+                    }
+                    .fixedSize()
                     Button("Copy as Markdown") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(markdown(), forType: .string)
@@ -117,19 +122,31 @@ struct ResearchNotebookView: View {
             }
             if !entry.comment.isEmpty { lines += [entry.comment, ""] }
             if !entry.thoughts.isEmpty { lines += ["**My notes:** " + entry.thoughts, ""] }
-            if let book { lines += ["— " + reference(book, page: entry.pageLabel), ""] }
+            if let book { lines += ["— " + inTextCitation(book, page: entry.pageLabel), ""] }
+        }
+        // A reference list of every source quoted, in the chosen style.
+        let cited = CitationFormatter.sortedForBibliography(Array(Set(entries.compactMap { source(for: $0)?.id }))
+            .compactMap { id in library.books.first { $0.id == id } })
+        if !cited.isEmpty {
+            lines += ["## References", ""]
+            lines += cited.map { CitationFormatter.markdown($0, style: citationStyle) + "\n" }
         }
         return lines.joined(separator: "\n")
     }
 
-    private func reference(_ book: Book, page: String) -> String {
-        let published = book.publicationDateText ?? ""
-        let year = published.range(of: #"\b[12]\d{3}\b"#, options: .regularExpression).map { String(published[$0]) } ?? "n.d."
-        var text = "\(book.author) (\(year)). *\(book.title)*."
-        if !book.research.container.isEmpty { text += " \(book.research.container)." }
-        if !page.isEmpty { text += " p. \(page)." }
-        if !book.research.doi.isEmpty { text += " https://doi.org/\(book.research.doi)" }
-        return text
+    /// A short pointer to the full reference: (Author, Year, p. X) for APA, (Author Year, X) for Chicago.
+    private func inTextCitation(_ book: Book, page: String) -> String {
+        let names = PersonName.parse(book.author).map(\.family)
+        let who: String
+        switch names.count {
+        case 0: who = book.title
+        case 1: who = names[0]
+        case 2: who = names[0] + (citationStyle == .apa ? " & " : " and ") + names[1]
+        default: who = names[0] + " et al."
+        }
+        let year = CitationFormatter.year(book) ?? "n.d."
+        if citationStyle == .apa { return "(\(who), \(year)" + (page.isEmpty ? ")" : ", p. \(page))") }
+        return "(\(who) \(year)" + (page.isEmpty ? ")" : ", \(page))")
     }
 
     private func export() {

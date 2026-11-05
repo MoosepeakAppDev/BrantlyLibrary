@@ -125,6 +125,45 @@ struct LibraryManagerTests {
         #expect(FileManager.default.fileExists(atPath: a.filePath))
     }
 
+    @Test func coversAreStoredOutsideTheCatalog() throws {
+        let library = try TestLibrary()
+        let cover = Data(repeating: 7, count: 20_000)
+        let book = try library.add("Covered") { $0.coverData = cover }
+        let catalog = try String(contentsOf: library.directory.appendingPathComponent("catalog.json"), encoding: .utf8)
+        #expect(!catalog.contains("coverData"))
+        #expect(FileManager.default.fileExists(atPath: library.directory.appendingPathComponent("Covers/\(book.id.uuidString).cover").path))
+        #expect(library.reopened().books.first?.coverData == cover)
+    }
+
+    @Test func historyIsCapped() throws {
+        let library = try TestLibrary()
+        var book = try library.add("Edited often")
+        for rating in 0..<(LibraryManager.historyRecentCount + 20) {
+            book.rating = rating % 6
+            library.manager.updateBook(book)
+        }
+        #expect(library.manager.errorMessage == nil)
+        #expect(library.historyCount() == LibraryManager.historyRecentCount)
+    }
+
+    @Test func oldHistoryKeepsOneSnapshotPerDay() throws {
+        let history = FileManager.default.temporaryDirectory.appendingPathComponent("History-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+        let now = Date()
+        for day in 0..<100 {
+            for minute in 0..<3 {
+                let url = history.appendingPathComponent(UUID().uuidString + ".json")
+                try Data().write(to: url)
+                try FileManager.default.setAttributes(
+                    [.modificationDate: now.addingTimeInterval(-Double(day) * 86_400 - Double(minute) * 60)], ofItemAtPath: url.path)
+            }
+        }
+        LibraryManager.pruneHistory(in: history, now: now)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: history.path).count
+        // 50 recent snapshots span about 17 days; then one per day until day 60.
+        #expect(kept > LibraryManager.historyRecentCount && kept <= LibraryManager.historyRecentCount + LibraryManager.historyDailyDays)
+    }
+
     private func passage(_ book: Book, quote: String = "quote") -> ResearchPassage {
         ResearchPassage(bookID: book.id, primaryID: book.id, title: book.title, page: 0, pageLabel: "1",
                         source: .annotation, quote: quote, comment: "", citation: "")
