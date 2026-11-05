@@ -22,6 +22,10 @@ final class LibraryManager {
     private var library: Library?
     private var loadedCatalog: Data?
     private var scopedURLs: [URL] = []
+    /// Hashes of covers known to match disk, so unchanged covers are not reread on every save.
+    private var savedCovers: [String: Int] = [:]
+    /// Whether the catalog as loaded has already been copied to History in this session.
+    private var loadedSnapshotArchived = false
     private let remembersLocation: Bool
     private static let bookmarkKey = "libraryFolderBookmark"
 
@@ -69,27 +73,63 @@ final class LibraryManager {
                 else { throw LibraryStorageError.invalidPath }
             }
             resolved.filePath = file.path
+            // Covers live beside the catalog; older catalogs still carry them inline.
+            if resolved.coverData == nil {
+                resolved.coverData = try? Data(contentsOf: Self.coverURL(for: book.id, in: root))
+            }
             return resolved
         }
         snapshot.pathString = root.path
         return snapshot
     }
 
-    private func encode(_ snapshot: Library, at root: URL) throws -> Data {
+    /// A catalog ready to write, plus cover images that must be written alongside it.
+    private struct EncodedCatalog {
+        var data: Data
+        var covers: [(url: URL, data: Data)]
+    }
+
+    private func encode(_ snapshot: Library, at root: URL) throws -> EncodedCatalog {
         var portable = snapshot
         portable.pathString = "."
         let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        var covers: [(url: URL, data: Data)] = []
         portable.books = try snapshot.books.map { book in
             var stored = book
             let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.resolvingSymlinksInPath().path
             guard path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
             stored.filePath = String(path.dropFirst(base.count))
+            // Keep image bytes out of catalog.json so each save and History snapshot stays small.
+            if let cover = book.coverData {
+                let url = Self.coverURL(for: book.id, in: root)
+                if savedCovers[url.path] != cover.hashValue { covers.append((url, cover)) }
+                stored.coverData = nil
+            }
             return stored
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(portable)
+        return EncodedCatalog(data: try encoder.encode(portable), covers: covers)
+    }
+
+    private static func coverURL(for id: UUID, in root: URL) -> URL {
+        root.appendingPathComponent("Covers", isDirectory: true).appendingPathComponent(id.uuidString + ".cover")
+    }
+
+    /// Writes only covers that differ from what is already on disk.
+    @discardableResult
+    private func writeCovers(_ covers: [(url: URL, data: Data)]) throws -> [URL] {
+        var written: [URL] = []
+        for cover in covers {
+            if (try? Data(contentsOf: cover.url)) != cover.data {
+                try FileManager.default.createDirectory(at: cover.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try cover.data.write(to: cover.url, options: .atomic)
+                written.append(cover.url)
+            }
+            savedCovers[cover.url.path] = cover.data.hashValue
+        }
+        return written
     }
 
     private func load(from root: URL, createIfMissing: Bool) throws {
@@ -108,13 +148,16 @@ final class LibraryManager {
             } else {
                 snapshot = Library(name: "My Library", pathString: root.path, books: [])
             }
-            data = try encode(snapshot, at: root)
-            if let data { try writeNewCatalog(data, to: catalog) }
+            let encoded = try encode(snapshot, at: root)
+            try writeCovers(encoded.covers)
+            data = encoded.data
+            try writeNewCatalog(encoded.data, to: catalog)
         } else { throw LibraryStorageError.unavailable }
         directory = root
         library = snapshot
         libraryID = snapshot.id
         loadedCatalog = data
+        loadedSnapshotArchived = false
         books = snapshot.books
         errorMessage = nil
     }
@@ -180,7 +223,9 @@ final class LibraryManager {
                 return copy
             }
             let catalog = root.appendingPathComponent("catalog.json")
-            try writeNewCatalog(encode(snapshot, at: root), to: catalog)
+            let encoded = try encode(snapshot, at: root)
+            created += try writeCovers(encoded.covers)
+            try writeNewCatalog(encoded.data, to: catalog)
             created.append(catalog)
         } catch {
             for file in created { try? FileManager.default.removeItem(at: file) }
@@ -194,17 +239,22 @@ final class LibraryManager {
         guard var snapshot = library else { throw LibraryStorageError.unavailable }
         snapshot.books = updated
         configure?(&snapshot)
-        let data = try encode(snapshot, at: directory)
+        let encoded = try encode(snapshot, at: directory)
+        let data = encoded.data
         let catalog = directory.appendingPathComponent("catalog.json")
+        let history = directory.appendingPathComponent("History", isDirectory: true)
         var coordinationError: NSError?
         var writeError: Error?
         NSFileCoordinator().coordinate(writingItemAt: catalog, options: .forReplacing, error: &coordinationError) { url in
             do {
                 guard try Data(contentsOf: url) == loadedCatalog else { throw LibraryStorageError.changed }
-                let history = directory.appendingPathComponent("History", isDirectory: true)
+                // Covers are written only once the catalog is known to be current, so a stale
+                // copy can never overwrite a cover changed on another Mac.
+                try writeCovers(encoded.covers)
                 try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
-                // Unique snapshots survive sync collisions on catalog.json.
-                if let loadedCatalog {
+                // Unique snapshots survive sync collisions on catalog.json. The catalog as loaded
+                // is archived once per session; after that, each save's result is the prior state.
+                if let loadedCatalog, !loadedSnapshotArchived {
                     try loadedCatalog.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
                 }
                 try data.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
@@ -213,9 +263,33 @@ final class LibraryManager {
         }
         if let coordinationError { throw coordinationError }
         if let writeError { throw writeError }
+        loadedSnapshotArchived = true
+        Self.pruneHistory(in: history)
         loadedCatalog = data
         library = snapshot
         books = updated
+    }
+
+    static let historyRecentCount = 50
+    static let historyDailyDays = 60
+
+    /// Keeps the most recent snapshots, then the newest snapshot of each day for two months.
+    /// Older snapshots are deleted. Failures are ignored; pruning never blocks a save.
+    static func pruneHistory(in history: URL, now: Date = Date()) {
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: history, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return }
+        let dated = files.filter { $0.pathExtension == "json" }.map { url in
+            (url: url, date: (try? url.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast)
+        }.sorted { $0.date > $1.date }
+        let calendar = Calendar.current
+        let cutoff = calendar.date(byAdding: .day, value: -historyDailyDays, to: now) ?? now
+        var keptDays: Set<DateComponents> = []
+        for (index, snapshot) in dated.enumerated() {
+            let day = calendar.dateComponents([.year, .month, .day], from: snapshot.date)
+            let keep = index < historyRecentCount || (snapshot.date >= cutoff && keptDays.insert(day).inserted)
+            if index < historyRecentCount { keptDays.insert(day) }
+            if !keep { try? FileManager.default.removeItem(at: snapshot.url) }
+        }
     }
 
     func addBook(_ book: Book) throws {

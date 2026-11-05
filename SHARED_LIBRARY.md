@@ -16,7 +16,7 @@ This is desktop-folder synchronization, not a direct WebDAV connection or a data
 
 Make changes on one computer at a time. Nextcloud cannot provide a distributed editing lock. The app rejects catalog and PDF saves when it detects that their on-disk contents have changed since loading; it cannot detect remote changes that have not synced yet.
 
-Each catalog save retains uniquely named metadata snapshots in `History`. These snapshots do not contain historical copies of PDF files. Keep a separate backup of the complete library. If Nextcloud reports a conflict, retain both copies and reconcile them before continuing. See [Nextcloud's conflict guidance](https://docs.nextcloud.com/server/stable/user_manual/en/desktop/conflicts.html).
+Each catalog save retains uniquely named metadata snapshots in `History`. The app keeps the 50 most recent snapshots plus the newest snapshot of each day for 60 days, and deletes older ones. Snapshots do not contain PDF files or cover images; covers are stored once per book in the `Covers` folder, which must sync with the rest of the library. Keep a separate backup of the complete library. If Nextcloud reports a conflict, retain both copies and reconcile them before continuing. See [Nextcloud's conflict guidance](https://docs.nextcloud.com/server/stable/user_manual/en/desktop/conflicts.html).
 
 If a PDF changes externally, use **Reload PDF from disk** in its reader layout menu before adding more annotations. Unsaved text in the notebook remains a draft until added.
 
