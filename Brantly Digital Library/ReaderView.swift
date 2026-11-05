@@ -1,0 +1,538 @@
+import SwiftUI
+import PDFKit
+import Observation
+import CryptoKit
+
+enum ReaderMarkupTool: String, CaseIterable, Identifiable {
+    case select = "Select", highlight = "Highlight", underline = "Underline", strikeOut = "Strikethrough"
+    var id: Self { self }
+    var subtype: PDFAnnotationSubtype? {
+        switch self {
+        case .select: nil
+        case .highlight: .highlight
+        case .underline: .underline
+        case .strikeOut: .strikeOut
+        }
+    }
+}
+
+@MainActor @Observable
+final class PDFReaderSession {
+    let view = MarkupPDFView()
+
+    init() {
+        view.readerSession = self
+    }
+    var errorMessage: String?
+    var entries: [ReaderEntry] = []
+    private var url: URL?
+    private var fingerprint: SHA256.Digest?
+    private var savedData: Data?
+    private var undoHistory: [Data] = []
+    var canUndo = false
+    var note = ""
+    var showNotebook = false
+    var hasSelection = false
+    var markupColor = Color.yellow
+    var markupTool = ReaderMarkupTool.select
+
+    func finishMarkupSelection() {
+        guard let style = markupTool.subtype, errorMessage == nil,
+              let text = view.currentSelection?.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        applyMarkup(style, color: NSColor(markupColor))
+    }
+
+    func updateSelectionState() {
+        hasSelection = !(view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    func observeSelection() async {
+        let changes = NotificationCenter.default.notifications(named: .PDFViewSelectionChanged, object: view)
+        updateSelectionState()
+        for await _ in changes {
+            if Task.isCancelled { return }
+            updateSelectionState()
+        }
+    }
+
+    func load(_ book: Book) {
+        guard url == nil else { return }
+        let fileURL = URL(fileURLWithPath: book.filePath)
+        guard let bytes = try? Data(contentsOf: fileURL), let document = PDFDocument(data: bytes), !document.isLocked else {
+            errorMessage = "This PDF could not be opened. It may be damaged or password protected."
+            return
+        }
+        fingerprint = SHA256.hash(data: bytes)
+        savedData = bytes
+        undoHistory = []
+        canUndo = false
+        url = fileURL
+        view.document = document
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        refreshEntries()
+    }
+
+    func reload(_ book: Book) {
+        url = nil
+        fingerprint = nil
+        view.document = nil
+        entries = []
+        errorMessage = nil
+        load(book)
+    }
+
+    func highlight() { applyMarkup(.highlight, color: .systemYellow) }
+
+    func applyMarkup(_ style: PDFAnnotationSubtype, color: NSColor) {
+        guard let selection = view.currentSelection, let text = selection.string, !text.isEmpty else {
+            errorMessage = "Select some text in the PDF first."
+            return
+        }
+        var additions: [(PDFPage, PDFAnnotation)] = []
+        for line in selection.selectionsByLine() {
+            for page in line.pages {
+                let annotation = PDFAnnotation(bounds: line.bounds(for: page), forType: style, withProperties: nil)
+                annotation.color = style == .highlight ? color.withAlphaComponent(0.5) : color
+                annotation.contents = line.string
+                annotation.userName = "Brantly"
+                page.addAnnotation(annotation)
+                additions.append((page, annotation))
+            }
+        }
+        if save(additions) { view.clearSelection() }
+    }
+
+    func addNote(_ text: String) -> Bool {
+        guard let page = view.currentPage else { return false }
+        let bounds = page.bounds(for: .cropBox)
+        let annotation = PDFAnnotation(bounds: CGRect(x: bounds.minX + 20, y: bounds.maxY - 44, width: 24, height: 24), forType: .text, withProperties: nil)
+        annotation.contents = text
+        annotation.userName = "Brantly"
+        annotation.color = .systemTeal
+        page.addAnnotation(annotation)
+        return save([(page, annotation)])
+    }
+
+    @discardableResult
+    private func save(_ additions: [(PDFPage, PDFAnnotation)], recordUndo: Bool = true) -> Bool {
+        do {
+            guard let url, let data = view.document?.dataRepresentation() else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            // Only the library's managed copy is annotated; the imported original is untouched.
+            var coordinationError: NSError?
+            var writeError: Error?
+            NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { coordinatedURL in
+                do {
+                    let current = try Data(contentsOf: coordinatedURL)
+                    guard let fingerprint, SHA256.hash(data: current) == fingerprint else {
+                        throw LibraryStorageError.changed
+                    }
+                    let history = coordinatedURL.deletingLastPathComponent().appendingPathComponent("AnnotationHistory", isDirectory: true)
+                    try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+                    let backup = history.appendingPathComponent(coordinatedURL.deletingPathExtension().lastPathComponent + "-" + UUID().uuidString + ".pdf")
+                    try current.write(to: backup, options: .atomic)
+                    try data.write(to: coordinatedURL, options: .atomic)
+                } catch { writeError = error }
+            }
+            if let coordinationError { throw coordinationError }
+            if let writeError { throw writeError }
+            if recordUndo, let savedData {
+                undoHistory.append(savedData)
+                if undoHistory.count > 20 { undoHistory.removeFirst() }
+            }
+            savedData = data
+            canUndo = !undoHistory.isEmpty
+            fingerprint = SHA256.hash(data: data)
+            refreshEntries()
+            return true
+        } catch {
+            for (page, annotation) in additions { page.removeAnnotation(annotation) }
+            if let savedData { view.document = PDFDocument(data: savedData) }
+            refreshEntries()
+            errorMessage = "Could not save annotation: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func refreshEntries() {
+        guard let document = view.document else { return }
+        var result: [ReaderEntry] = []
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index) else { continue }
+            for annotation in page.annotations where annotation.userName == "Brantly" {
+                result.append(ReaderEntry(page: index, text: annotation.contents ?? "", annotationType: annotation.type ?? "Text", annotation: annotation))
+            }
+        }
+        entries = result
+    }
+
+    func undoMarkup() {
+        guard let previous = undoHistory.last, let document = PDFDocument(data: previous) else { return }
+        let page = view.currentPage.flatMap { view.document?.index(for: $0) }
+        view.document = document
+        if save([], recordUndo: false) {
+            undoHistory.removeLast()
+            canUndo = !undoHistory.isEmpty
+        }
+        if let page { go(to: page) }
+    }
+
+    func delete(_ entry: ReaderEntry) {
+        guard let page = view.document?.page(at: entry.page) else { return }
+        page.removeAnnotation(entry.annotation)
+        _ = save([])
+    }
+
+    func edit(_ entry: ReaderEntry, comment: String, tags: String, color: NSColor) {
+        let annotation = entry.annotation
+        if annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyQuote")) == nil {
+            annotation.setValue(annotation.contents ?? "", forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyQuote"))
+        }
+        annotation.setValue(comment, forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyComment"))
+        annotation.setValue(tags, forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyTags"))
+        annotation.color = entry.annotationType == "Highlight" ? color.withAlphaComponent(0.5) : color
+        _ = save([])
+    }
+
+    func go(to page: Int) {
+        if let target = view.document?.page(at: page) { view.go(to: target) }
+    }
+}
+
+struct ReaderEntry: Identifiable {
+    let id = UUID()
+    let page: Int
+    let text: String
+    let annotationType: String
+    let annotation: PDFAnnotation
+    var comment: String { annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyComment")) as? String ?? "" }
+    var tags: String { annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyTags")) as? String ?? "" }
+    var symbol: String {
+        switch annotationType {
+        case "Highlight": "highlighter"
+        case "Underline": "underline"
+        case "StrikeOut": "strikethrough"
+        default: "note.text"
+        }
+    }
+}
+
+struct ReaderView: View {
+    let book: Book
+    @Bindable var session: PDFReaderSession
+    let close: () -> Void
+    let dockSide: () -> Void
+    let dockBelow: () -> Void
+    let detach: (() -> Void)?
+    let fullScreen: (() -> Void)?
+    @State private var editingAnnotation: ReaderEntry?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Menu {
+                    Button("Dock beside library", action: dockSide)
+                    Button("Dock below library", action: dockBelow)
+                    if let detach { Button("Open in separate window", action: detach) }
+                    if let fullScreen { Button("Toggle full screen", action: fullScreen) }
+                    if book.format == .pdf { Button("Reload PDF from disk") { session.reload(book) } }
+                    Button("Close reader", action: close)
+                } label: {
+                    Label("Reader layout", systemImage: "rectangle.split.2x1")
+                }
+                .labelStyle(.iconOnly)
+                Spacer()
+                Text(book.title).font(.headline).lineLimit(1)
+                Spacer()
+                if book.format == .pdf {
+                    
+                    Button("Undo markup", systemImage: "arrow.uturn.backward") { session.undoMarkup() }
+                        .disabled(!session.canUndo)
+                    Button { session.showNotebook.toggle() } label: { Label("Notebook", systemImage: "note.text") }
+                }
+            }
+            .labelStyle(.iconOnly)
+            .padding(10)
+            Divider()
+            if book.format == .pdf {
+                GeometryReader { geometry in
+                    HStack(spacing: 0) {
+                    PDFKitReader(session: session)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            SelectionMarkupBar(session: session)
+                        }
+                        .task { await session.observeSelection() }
+                    if session.showNotebook && geometry.size.width >= 650 {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("Your notebook").font(.system(.title2, design: .serif))
+                            Text("Notes are attached to the current page. Highlights and notes are saved in your library’s PDF copy.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            TextEditor(text: $session.note).frame(height: 90)
+                                .border(.secondary.opacity(0.25))
+                                .accessibilityLabel("New page note")
+                            Button("Add page note") {
+                                if session.addNote(session.note.trimmingCharacters(in: .whitespacesAndNewlines)) { session.note = "" }
+                            }
+                            .disabled(session.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.view.document == nil)
+                            Divider()
+                            if session.entries.isEmpty {
+                                Text("Your ideas belong here. Select text to highlight, or write your first note.")
+                                    .foregroundStyle(.secondary)
+                            }
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 16) {
+                                    ForEach(session.entries) { entry in
+                                        Button { session.go(to: entry.page) } label: {
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Label("Page \(entry.page + 1)", systemImage: entry.symbol)
+                                                    .font(.caption).foregroundStyle(.secondary)
+                                                Text(entry.text).multilineTextAlignment(.leading)
+                                                if !entry.comment.isEmpty { Text(entry.comment).font(.callout).foregroundStyle(.secondary) }
+                                                if !entry.tags.isEmpty { Text(entry.tags).font(.caption).foregroundStyle(.teal) }
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(10)
+                                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .contextMenu {
+                                            Button("Edit comment, tags & color") { editingAnnotation = entry }
+                                            Button("Delete annotation", role: .destructive) { session.delete(entry) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(20)
+                        .frame(width: 260)
+                    }
+                    }
+                    .sheet(isPresented: Binding(get: { session.showNotebook && geometry.size.width < 650 }, set: { session.showNotebook = $0 })) {
+                        CompactNotebook(session: session).frame(minWidth: 320, minHeight: 400)
+                    }
+                }
+            } else {
+                VStack(spacing: 16) {
+                    Image(systemName: "book.closed").font(.largeTitle)
+                    Text("\(book.format.rawValue) reader not yet available").font(.title2)
+                    Text("Your file is safely cataloged. Share it to a compatible reading app. Conversion and protected Kindle books are not supported by this reader.")
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
+                    ShareLink(item: URL(fileURLWithPath: book.filePath)) { Label("Share file", systemImage: "square.and.arrow.up") }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $editingAnnotation) { AnnotationEditor(session: session, entry: $0) }
+        .task { if book.format == .pdf { session.load(book) } }
+        .alert("PDF reader", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
+            Button("OK") { session.errorMessage = nil }
+        } message: { Text(session.errorMessage ?? "") }
+    }
+}
+
+struct PDFKitReader: NSViewRepresentable {
+    let session: PDFReaderSession
+
+    func makeNSView(context: Context) -> PDFView { session.view }
+    func updateNSView(_ nsView: PDFView, context: Context) {}
+}
+
+private struct CompactNotebook: View {
+    @Bindable var session: PDFReaderSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var editingAnnotation: ReaderEntry?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Notebook").font(.title2)
+                Spacer()
+                Button("Done") { dismiss() }
+            }
+            TextEditor(text: $session.note).frame(height: 100)
+                .accessibilityLabel("New page note")
+            Button("Add page note") {
+                if session.addNote(session.note.trimmingCharacters(in: .whitespacesAndNewlines)) { session.note = "" }
+            }
+            .disabled(session.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.view.document == nil)
+            List(session.entries) { entry in
+                Button {
+                    session.go(to: entry.page)
+                    dismiss()
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text("Page \(entry.page + 1)").font(.caption)
+                        Text(entry.text)
+                    }
+                }.buttonStyle(.plain)
+                .contextMenu {
+                    Button("Edit comment, tags & color") { editingAnnotation = entry }
+                    Button("Delete annotation", role: .destructive) { session.delete(entry) }
+                }
+            }
+            if let error = session.errorMessage { Text(error).foregroundStyle(.red) }
+        }
+        .padding()
+        .sheet(item: $editingAnnotation) { AnnotationEditor(session: session, entry: $0) }
+    }
+}
+
+@MainActor
+final class MarkupPDFView: PDFView {
+    weak var readerSession: PDFReaderSession?
+    private var eventMonitor: Any?
+    private var selectingText = false
+    private var selectionDragged = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+        eventMonitor = nil
+        selectingText = false
+        guard window != nil else { return }
+        // PDFKit's internal document view receives mouse events, so observe the
+        // completed gesture instead of overriding PDFView.mouseUp.
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.trackSelectionGesture(event)
+            }
+            return event
+        }
+    }
+
+    isolated deinit {
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+    }
+
+    private func trackSelectionGesture(_ event: NSEvent) {
+        guard event.window === window else { return }
+        switch event.type {
+        case .leftMouseDown:
+            let point = convert(event.locationInWindow, from: nil)
+            let hit = hitTest(point)
+            selectingText = bounds.contains(point) && hit != nil && !(hit is NSScroller)
+            selectionDragged = event.clickCount > 1 || event.modifierFlags.contains(.shift)
+        case .leftMouseDragged:
+            if selectingText { selectionDragged = true }
+        case .leftMouseUp:
+            let shouldApply = selectingText && selectionDragged
+            selectingText = false
+            selectionDragged = false
+            guard shouldApply else { return }
+            // Run after PDFKit handles mouse-up and finalizes the selection.
+            DispatchQueue.main.async { [weak self] in
+                self?.readerSession?.finishMarkupSelection()
+            }
+        default: break
+        }
+    }
+
+    private static let colors: [(String, NSColor)] = [
+        ("Yellow", .systemYellow), ("Green", .systemGreen),
+        ("Blue", .systemBlue), ("Pink", .systemPink), ("Purple", .systemPurple)
+    ]
+    private static let styles: [(String, PDFAnnotationSubtype)] = [
+        ("Highlight", .highlight), ("Underline", .underline), ("Strikethrough", .strikeOut)
+    ]
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        appendMarkupItems(to: menu)
+        return menu
+    }
+
+    func appendMarkupItems(to menu: NSMenu) {
+        guard let text = currentSelection?.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        menu.addItem(.separator())
+        for (styleIndex, style) in Self.styles.enumerated() {
+            let item = NSMenuItem(title: style.0, action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: style.0)
+            for (colorIndex, color) in Self.colors.enumerated() {
+                let choice = NSMenuItem(title: color.0, action: #selector(markSelection(_:)), keyEquivalent: "")
+                choice.target = self
+                choice.tag = styleIndex * Self.colors.count + colorIndex
+                submenu.addItem(choice)
+            }
+            item.submenu = submenu
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func markSelection(_ sender: NSMenuItem) {
+        let styleIndex = sender.tag / Self.colors.count
+        let colorIndex = sender.tag % Self.colors.count
+        guard Self.styles.indices.contains(styleIndex), Self.colors.indices.contains(colorIndex) else { return }
+        readerSession?.applyMarkup(Self.styles[styleIndex].1, color: Self.colors[colorIndex].1)
+    }
+}
+
+
+private struct SelectionMarkupBar: View {
+    @Bindable var session: PDFReaderSession
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Picker("Markup tool", selection: $session.markupTool) {
+                    ForEach(ReaderMarkupTool.allCases) { tool in
+                        Text(tool.rawValue).tag(tool)
+                    }
+                }
+                .pickerStyle(.menu)
+                ColorPicker("Color", selection: $session.markupColor, supportsOpacity: false)
+                    .fixedSize()
+            }
+            Text(session.markupTool == .select
+                 ? "Select text normally, or choose a markup tool."
+                 : "\(session.markupTool.rawValue) active — drag over text to mark it. Choose Select to stop.")
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial)
+    }
+}
+
+private struct AnnotationEditor: View {
+    let session: PDFReaderSession
+    let entry: ReaderEntry
+    @Environment(\.dismiss) private var dismiss
+    @State private var comment: String
+    @State private var tags: String
+    @State private var color: Color
+
+    init(session: PDFReaderSession, entry: ReaderEntry) {
+        self.session = session
+        self.entry = entry
+        _comment = State(initialValue: entry.comment)
+        _tags = State(initialValue: entry.tags)
+        _color = State(initialValue: Color(nsColor: entry.annotation.color.withAlphaComponent(1)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Annotation").font(.title2)
+            Text(entry.text).lineLimit(5)
+            TextEditor(text: $comment).frame(height: 130).accessibilityLabel("Comment")
+            TextField("Tags, separated by commas", text: $tags)
+            ColorPicker("Color", selection: $color, supportsOpacity: false)
+            HStack {
+                Button("Cancel") { dismiss() }
+                Spacer()
+                Button("Save") {
+                    session.errorMessage = nil
+                    session.edit(entry, comment: comment, tags: tags, color: NSColor(color))
+                    if session.errorMessage == nil { dismiss() }
+                }.buttonStyle(.borderedProminent)
+            }
+            if let error = session.errorMessage { Text(error).foregroundStyle(.red) }
+        }.padding(20).frame(width: 420)
+    }
+}
