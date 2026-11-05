@@ -1,0 +1,132 @@
+import Foundation
+import Testing
+@testable import Brantly_Digital_Library
+
+@MainActor
+@Suite("Catalog storage")
+struct LibraryManagerTests {
+    @Test func addedBooksPersistWithRelativePaths() throws {
+        let library = try TestLibrary()
+        let book = try library.add("Persisted")
+        let reopened = library.reopened()
+        #expect(reopened.books.map(\.id) == [book.id])
+        let stored = try #require((try library.catalogJSON()["books"] as? [[String: Any]])?.first)
+        // Portable catalogs must not contain this Mac's absolute paths.
+        #expect((stored["filePath"] as? String)?.hasPrefix("/") == false)
+    }
+
+    @Test func externalCatalogChangeIsRejected() throws {
+        let library = try TestLibrary()
+        var book = try library.add("Original")
+        let other = library.reopened()
+        var changed = other.books[0]
+        changed.title = "Edited on another Mac"
+        other.updateBook(changed)
+        book.title = "Edited here"
+        library.manager.updateBook(book)
+        #expect(library.manager.errorMessage != nil)
+        #expect(library.reopened().books[0].title == "Edited on another Mac")
+    }
+
+    @Test func legacyCatalogWithoutResearchFieldsLoads() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Legacy-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let id = UUID()
+        try Data().write(to: directory.appendingPathComponent(id.uuidString + ".pdf"))
+        let json = """
+        {"id":"\(UUID())","name":"Old","pathString":".","books":[{"id":"\(id)","title":"Old book","author":"A",
+        "format":"PDF","filePath":"\(id).pdf","fileSize":1,"addedDate":"2024-01-01T00:00:00Z","category":"Academic",
+        "research":{"kind":"Journal article","doi":"10.1/x"}}]}
+        """
+        try Data(json.utf8).write(to: directory.appendingPathComponent("catalog.json"))
+        let manager = LibraryManager(directory: directory)
+        #expect(manager.errorMessage == nil)
+        let book = try #require(manager.books.first)
+        #expect(book.research.kind == .article)
+        #expect(book.research.issn.isEmpty && book.research.projects.isEmpty)
+    }
+
+    @Test func renamingACollectionUpdatesEveryReference() throws {
+        let library = try TestLibrary()
+        let manager = library.manager
+        let book = try library.add("Source")
+        manager.createCollection("Ch 3", info: CollectionInfo(kind: .chapter, summary: "Leadership"), adding: [book.id])
+        manager.saveSmartCollection(ResearchSmartCollection(name: "Saved", query: "", project: "Ch 3", filter: "All sources"))
+        manager.addToNotebook([passage(book)], collection: "Ch 3")
+
+        #expect(manager.renameCollection("Ch 3", to: "Chapter 3"))
+        let reopened = library.reopened()
+        #expect(reopened.projectNames == ["Chapter 3"])
+        #expect(reopened.books[0].research.projects["Chapter 3"] == .inbox)
+        #expect(reopened.collectionInfo("Chapter 3").kind == .chapter)
+        #expect(reopened.smartCollections[0].project == "Chapter 3")
+        #expect(reopened.notebook("Chapter 3").count == 1)
+    }
+
+    @Test func duplicateCollectionNamesAreRejected() throws {
+        let library = try TestLibrary()
+        library.manager.createCollection("Topic", info: CollectionInfo())
+        library.manager.createCollection("topic", info: CollectionInfo())
+        #expect(library.manager.errorMessage != nil)
+        #expect(library.manager.projectNames == ["Topic"])
+    }
+
+    @Test func deletingACollectionKeepsSources() throws {
+        let library = try TestLibrary()
+        let book = try library.add("Kept")
+        library.manager.createCollection("Course", info: CollectionInfo(kind: .course), adding: [book.id])
+        library.manager.addToNotebook([passage(book)], collection: "Course")
+        library.manager.deleteCollection("Course")
+        let reopened = library.reopened()
+        #expect(reopened.books.count == 1)
+        #expect(reopened.projectNames.isEmpty)
+        #expect(reopened.notebook("Course").isEmpty)
+    }
+
+    @Test func notebookIgnoresPassagesAlreadySaved() throws {
+        let library = try TestLibrary()
+        let book = try library.add("Notes")
+        library.manager.createCollection("P", info: CollectionInfo())
+        #expect(library.manager.addToNotebook([passage(book, quote: "a"), passage(book, quote: "b")], collection: "P") == 2)
+        #expect(library.manager.addToNotebook([passage(book, quote: "a")], collection: "P") == 0)
+    }
+
+    @Test func mergeRequiresConnectedRecordsUnlessVerified() throws {
+        let library = try TestLibrary()
+        let a = try library.add("Alpha") { $0.research.doi = "10.1000/x" }
+        let b = try library.add("Alpha copy") { $0.research.doi = "10.1000/X"; $0.isbn = "9780306406157" }
+        let c = try library.add("Gamma", author: "Roe") { $0.isbn = "9780306406157"; $0.tags = ["kept"] }
+        let d = try library.add("Unrelated", author: "Other")
+        let manager = library.manager
+
+        manager.mergeBooks([a.id, d.id], keeping: a.id)
+        #expect(manager.errorMessage != nil)
+        #expect(manager.books.count == 4)
+
+        manager.errorMessage = nil
+        // A and C share nothing directly; they are linked through B.
+        manager.mergeBooks([a.id, b.id, c.id], keeping: a.id)
+        #expect(manager.errorMessage == nil)
+        let merged = try #require(manager.books.first { $0.id == a.id })
+        #expect(manager.books.count == 2)
+        #expect(merged.tags == ["kept"])
+        #expect(Set(merged.alternateDocuments.map(\.id)) == [b.id, c.id])
+
+        manager.mergeBooks([a.id, d.id], keeping: a.id, verified: true)
+        #expect(manager.books.count == 1)
+    }
+
+    @Test func batchRemovalKeepsFiles() throws {
+        let library = try TestLibrary()
+        let a = try library.add("A")
+        try library.add("B")
+        library.manager.removeBooks([a.id])
+        #expect(library.reopened().books.map(\.title) == ["B"])
+        #expect(FileManager.default.fileExists(atPath: a.filePath))
+    }
+
+    private func passage(_ book: Book, quote: String = "quote") -> ResearchPassage {
+        ResearchPassage(bookID: book.id, primaryID: book.id, title: book.title, page: 0, pageLabel: "1",
+                        source: .annotation, quote: quote, comment: "", citation: "")
+    }
+}
