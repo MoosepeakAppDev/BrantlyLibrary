@@ -8,7 +8,7 @@ enum CrossrefService {
             .replacingOccurrences(of: "http://dx.doi.org/", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "doi:", with: "", options: .caseInsensitive)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.range(of: #"^10\.\d{4,9}/\S+$"#, options: .regularExpression) != nil else { return nil }
+        guard text.range(of: #"^10\.\d+(?:\.\d+)*/\S+$"#, options: .regularExpression) != nil else { return nil }
         return text
     }
 

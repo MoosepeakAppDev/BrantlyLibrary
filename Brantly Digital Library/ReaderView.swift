@@ -36,6 +36,73 @@ final class PDFReaderSession {
     var markupColor = Color.yellow
     var markupTool = ReaderMarkupTool.select
 
+    var currentScale: CGFloat = 1.0
+    var isAutoScaled: Bool = true
+    var canZoomIn: Bool = true
+    var canZoomOut: Bool = true
+    var displayMode: PDFDisplayMode = .singlePageContinuous
+
+    var zoomDescription: String {
+        let pct = Int(round(currentScale * 100))
+        if isAutoScaled {
+            return "Fit (\(pct)%)"
+        } else {
+            return "\(pct)%"
+        }
+    }
+
+    func updateScaleState() {
+        currentScale = view.scaleFactor
+        isAutoScaled = view.autoScales
+        canZoomIn = view.canZoomIn
+        canZoomOut = view.canZoomOut
+        displayMode = view.displayMode
+    }
+
+    func observeScale() async {
+        let changes = NotificationCenter.default.notifications(named: .PDFViewScaleChanged, object: view)
+        updateScaleState()
+        for await _ in changes {
+            if Task.isCancelled { return }
+            updateScaleState()
+        }
+    }
+
+    func zoomIn() {
+        view.autoScales = false
+        view.zoomIn(nil)
+        updateScaleState()
+    }
+
+    func zoomOut() {
+        view.autoScales = false
+        view.zoomOut(nil)
+        updateScaleState()
+    }
+
+    func zoomTo(scale: CGFloat) {
+        view.autoScales = false
+        view.scaleFactor = min(max(scale, view.minScaleFactor), view.maxScaleFactor)
+        updateScaleState()
+    }
+
+    func zoomToFit() {
+        view.autoScales = true
+        updateScaleState()
+    }
+
+    func zoomToActualSize() {
+        view.autoScales = false
+        view.scaleFactor = 1.0
+        updateScaleState()
+    }
+
+    func setDisplayMode(_ mode: PDFDisplayMode) {
+        displayMode = mode
+        view.displayMode = mode
+        updateScaleState()
+    }
+
     func finishMarkupSelection() {
         guard let style = markupTool.subtype, errorMessage == nil,
               let text = view.currentSelection?.string,
@@ -69,8 +136,13 @@ final class PDFReaderSession {
         canUndo = false
         url = fileURL
         view.document = document
+        view.minScaleFactor = 0.2
+        view.maxScaleFactor = 5.0
         view.autoScales = true
         view.displayMode = .singlePageContinuous
+        view.displaysPageBreaks = true
+        view.displaysAsBook = true
+        updateScaleState()
         refreshEntries()
     }
 
@@ -232,26 +304,71 @@ struct ReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Menu {
                     Button("Dock beside library", action: dockSide)
                     Button("Dock below library", action: dockBelow)
                     if let detach { Button("Open in separate window", action: detach) }
                     if let fullScreen { Button("Toggle full screen", action: fullScreen) }
-                    if book.format == .pdf { Button("Reload PDF from disk") { session.reload(book) } }
+                    if book.format == .pdf {
+                        Divider()
+                        Menu("Page layout") {
+                            Button {
+                                session.setDisplayMode(.singlePageContinuous)
+                            } label: {
+                                HStack {
+                                    Text("Continuous scroll")
+                                    if session.displayMode == .singlePageContinuous { Image(systemName: "checkmark") }
+                                }
+                            }
+                            Button {
+                                session.setDisplayMode(.singlePage)
+                            } label: {
+                                HStack {
+                                    Text("Single page")
+                                    if session.displayMode == .singlePage { Image(systemName: "checkmark") }
+                                }
+                            }
+                            Button {
+                                session.setDisplayMode(.twoUp)
+                            } label: {
+                                HStack {
+                                    Text("Two pages")
+                                    if session.displayMode == .twoUp { Image(systemName: "checkmark") }
+                                }
+                            }
+                            Button {
+                                session.setDisplayMode(.twoUpContinuous)
+                            } label: {
+                                HStack {
+                                    Text("Two pages continuous")
+                                    if session.displayMode == .twoUpContinuous { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                        Button("Reload PDF from disk") { session.reload(book) }
+                    }
+                    Divider()
                     Button("Close reader", action: close)
                 } label: {
                     Label("Reader layout", systemImage: "rectangle.split.2x1")
                 }
-                .labelStyle(.iconOnly)
+                .help("Layout options")
+
+                if book.format == .pdf {
+                    ReaderZoomControl(session: session)
+                }
+
                 Spacer()
                 Text(book.title).font(.headline).lineLimit(1)
                 Spacer()
+
                 if book.format == .pdf {
-                    
                     Button("Undo markup", systemImage: "arrow.uturn.backward") { session.undoMarkup() }
                         .disabled(!session.canUndo)
+                        .help("Undo markup")
                     Button { session.showNotebook.toggle() } label: { Label("Notebook", systemImage: "note.text") }
+                        .help("Toggle notebook")
                 }
             }
             .labelStyle(.iconOnly)
@@ -260,56 +377,71 @@ struct ReaderView: View {
             if book.format == .pdf {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
-                    PDFKitReader(session: session)
-                        .safeAreaInset(edge: .bottom, spacing: 0) {
-                            SelectionMarkupBar(session: session)
-                        }
-                        .task { await session.observeSelection() }
-                    if session.showNotebook && geometry.size.width >= 650 {
-                        Divider()
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("Your notebook").font(.system(.title2, design: .serif))
-                            Text("Notes are attached to the current page. Highlights and notes are saved in your library’s PDF copy.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            TextEditor(text: $session.note).frame(height: 90)
-                                .border(.secondary.opacity(0.25))
-                                .accessibilityLabel("New page note")
-                            Button("Add page note") {
-                                if session.addNote(session.note.trimmingCharacters(in: .whitespacesAndNewlines)) { session.note = "" }
+                        PDFKitReader(session: session)
+                            .safeAreaInset(edge: .bottom, spacing: 0) {
+                                SelectionMarkupBar(session: session)
                             }
-                            .disabled(session.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.view.document == nil)
+                            .task { await session.observeSelection() }
+                            .task { await session.observeScale() }
+                            .background {
+                                Group {
+                                    Button(action: { session.zoomIn() }) { EmptyView() }
+                                        .keyboardShortcut("=", modifiers: .command)
+                                    Button(action: { session.zoomIn() }) { EmptyView() }
+                                        .keyboardShortcut("+", modifiers: .command)
+                                    Button(action: { session.zoomOut() }) { EmptyView() }
+                                        .keyboardShortcut("-", modifiers: .command)
+                                    Button(action: { session.zoomToFit() }) { EmptyView() }
+                                        .keyboardShortcut("0", modifiers: .command)
+                                }
+                                .opacity(0)
+                                .allowsHitTesting(false)
+                            }
+                        if session.showNotebook && geometry.size.width >= 650 {
                             Divider()
-                            if session.entries.isEmpty {
-                                Text("Your ideas belong here. Select text to highlight, or write your first note.")
-                                    .foregroundStyle(.secondary)
-                            }
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 16) {
-                                    ForEach(session.entries) { entry in
-                                        Button { session.go(to: entry.page) } label: {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                Label("Page \(entry.page + 1)", systemImage: entry.symbol)
-                                                    .font(.caption).foregroundStyle(.secondary)
-                                                Text(entry.text).multilineTextAlignment(.leading)
-                                                if !entry.comment.isEmpty { Text(entry.comment).font(.callout).foregroundStyle(.secondary) }
-                                                if !entry.tags.isEmpty { Text(entry.tags).font(.caption).foregroundStyle(.teal) }
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("Your notebook").font(.system(.title2, design: .serif))
+                                Text("Notes are attached to the current page. Highlights and notes are saved in your library’s PDF copy.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                TextEditor(text: $session.note).frame(height: 90)
+                                    .border(.secondary.opacity(0.25))
+                                    .accessibilityLabel("New page note")
+                                Button("Add page note") {
+                                    if session.addNote(session.note.trimmingCharacters(in: .whitespacesAndNewlines)) { session.note = "" }
+                                }
+                                .disabled(session.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || session.view.document == nil)
+                                Divider()
+                                if session.entries.isEmpty {
+                                    Text("Your ideas belong here. Select text to highlight, or write your first note.")
+                                        .foregroundStyle(.secondary)
+                                }
+                                ScrollView {
+                                    LazyVStack(alignment: .leading, spacing: 16) {
+                                        ForEach(session.entries) { entry in
+                                            Button { session.go(to: entry.page) } label: {
+                                                VStack(alignment: .leading, spacing: 6) {
+                                                    Label("Page \(entry.page + 1)", systemImage: entry.symbol)
+                                                        .font(.caption).foregroundStyle(.secondary)
+                                                    Text(entry.text).multilineTextAlignment(.leading)
+                                                    if !entry.comment.isEmpty { Text(entry.comment).font(.callout).foregroundStyle(.secondary) }
+                                                    if !entry.tags.isEmpty { Text(entry.tags).font(.caption).foregroundStyle(.teal) }
+                                                }
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(10)
+                                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                                             }
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(10)
-                                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                                        }
-                                        .buttonStyle(.plain)
-                                        .contextMenu {
-                                            Button("Edit comment, tags & color") { editingAnnotation = entry }
-                                            Button("Delete annotation", role: .destructive) { session.delete(entry) }
+                                            .buttonStyle(.plain)
+                                            .contextMenu {
+                                                Button("Edit comment, tags & color") { editingAnnotation = entry }
+                                                Button("Delete annotation", role: .destructive) { session.delete(entry) }
+                                            }
                                         }
                                     }
                                 }
                             }
+                            .padding(20)
+                            .frame(width: 260)
                         }
-                        .padding(20)
-                        .frame(width: 260)
-                    }
                     }
                     .sheet(isPresented: Binding(get: { session.showNotebook && geometry.size.width < 650 }, set: { session.showNotebook = $0 })) {
                         CompactNotebook(session: session).frame(minWidth: 320, minHeight: 400)
@@ -332,6 +464,77 @@ struct ReaderView: View {
         .alert("PDF reader", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
             Button("OK") { session.errorMessage = nil }
         } message: { Text(session.errorMessage ?? "") }
+    }
+}
+
+private struct ReaderZoomControl: View {
+    @Bindable var session: PDFReaderSession
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button {
+                session.zoomOut()
+            } label: {
+                Label("Zoom out", systemImage: "minus.magnifyingglass")
+            }
+            .disabled(!session.canZoomOut)
+            .help("Zoom out (⌘-)")
+
+            Menu {
+                Button {
+                    session.zoomToFit()
+                } label: {
+                    HStack {
+                        Text("Fit to window")
+                        if session.isAutoScaled {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+
+                Button {
+                    session.zoomToActualSize()
+                } label: {
+                    HStack {
+                        Text("Actual size (100%)")
+                        if !session.isAutoScaled && abs(session.currentScale - 1.0) < 0.01 {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+
+                Divider()
+
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0], id: \.self) { scale in
+                    let pct = Int(scale * 100)
+                    Button {
+                        session.zoomTo(scale: scale)
+                    } label: {
+                        HStack {
+                            Text("\(pct)%")
+                            if !session.isAutoScaled && abs(session.currentScale - scale) < 0.01 {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Text(session.zoomDescription)
+                    .font(.caption.monospacedDigit())
+                    .frame(minWidth: 55)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Zoom presets")
+
+            Button {
+                session.zoomIn()
+            } label: {
+                Label("Zoom in", systemImage: "plus.magnifyingglass")
+            }
+            .disabled(!session.canZoomIn)
+            .help("Zoom in (⌘+)")
+        }
     }
 }
 
@@ -409,6 +612,37 @@ final class MarkupPDFView: PDFView {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
     }
 
+    override func magnify(with event: NSEvent) {
+        if autoScales {
+            autoScales = false
+        }
+        let target = scaleFactor * (1.0 + event.magnification)
+        scaleFactor = min(max(target, minScaleFactor), maxScaleFactor)
+        readerSession?.updateScaleState()
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        if autoScales {
+            autoScales = false
+            scaleFactor = 1.0
+        } else {
+            autoScales = true
+        }
+        readerSession?.updateScaleState()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            if autoScales { autoScales = false }
+            let delta = event.scrollingDeltaY * 0.01
+            let target = scaleFactor * (1.0 + delta)
+            scaleFactor = min(max(target, minScaleFactor), maxScaleFactor)
+            readerSession?.updateScaleState()
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
     private func trackSelectionGesture(_ event: NSEvent) {
         guard event.window === window else { return }
         switch event.type {
@@ -443,6 +677,7 @@ final class MarkupPDFView: PDFView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
         appendMarkupItems(to: menu)
+        appendZoomItems(to: menu)
         return menu
     }
 
@@ -463,6 +698,27 @@ final class MarkupPDFView: PDFView {
             menu.addItem(item)
         }
     }
+
+    func appendZoomItems(to menu: NSMenu) {
+        menu.addItem(.separator())
+        let zoomInItem = NSMenuItem(title: "Zoom In", action: #selector(contextZoomIn), keyEquivalent: "")
+        zoomInItem.target = self
+        menu.addItem(zoomInItem)
+        let zoomOutItem = NSMenuItem(title: "Zoom Out", action: #selector(contextZoomOut), keyEquivalent: "")
+        zoomOutItem.target = self
+        menu.addItem(zoomOutItem)
+        let fitItem = NSMenuItem(title: "Fit to Window", action: #selector(contextZoomToFit), keyEquivalent: "")
+        fitItem.target = self
+        menu.addItem(fitItem)
+        let actualItem = NSMenuItem(title: "Actual Size (100%)", action: #selector(contextZoomActualSize), keyEquivalent: "")
+        actualItem.target = self
+        menu.addItem(actualItem)
+    }
+
+    @objc private func contextZoomIn() { readerSession?.zoomIn() }
+    @objc private func contextZoomOut() { readerSession?.zoomOut() }
+    @objc private func contextZoomToFit() { readerSession?.zoomToFit() }
+    @objc private func contextZoomActualSize() { readerSession?.zoomToActualSize() }
 
     @objc private func markSelection(_ sender: NSMenuItem) {
         let styleIndex = sender.tag / Self.colors.count
