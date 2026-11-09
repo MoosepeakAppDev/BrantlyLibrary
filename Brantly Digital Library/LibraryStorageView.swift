@@ -111,7 +111,14 @@ struct LibraryStorageView: View {
                 Spacer()
                 Button("Done") { dismiss() }.disabled(working != nil)
             }
-            Text(library.directory.path).font(.callout).textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 2) {
+                Label(library.locationDescription.title, systemImage: library.locationDescription.symbol)
+                    .font(.callout.weight(.semibold))
+                Text(library.locationDescription.detail)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
             Text("Choose a folder in iCloud Drive, Nextcloud, Dropbox, or another desktop-synced location. Keep the entire library downloaded on each Mac.")
             Button("Open library folder…") { choose(.open) }
             Button("New empty library…") { choose(.create) }
@@ -194,7 +201,7 @@ struct LibraryRecoveryView: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 460)
-            Text(library.directory.path)
+            Text(library.locationDescription.title + " — " + library.locationDescription.detail)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
@@ -229,5 +236,30 @@ struct LibraryRecoveryView: View {
             do { _ = try LibraryFolderPicker.perform(action, at: root, library: library, readers: readers) }
             catch { message = error.localizedDescription }
         }
+    }
+}
+
+extension LibraryManager {
+    /// Where the library lives, in words, since the raw path alone does not say whether a
+    /// folder is in iCloud Drive, another cloud provider, or only on this device.
+    var locationDescription: (title: String, symbol: String, detail: String) {
+        let path = directory.path
+        if let range = path.range(of: "com~apple~CloudDocs") {
+            let inside = String(path[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return ("iCloud Drive", "icloud", inside.isEmpty ? "iCloud Drive" : "iCloud Drive › " + inside.replacingOccurrences(of: "/", with: " › "))
+        }
+        if let range = path.range(of: "/Library/CloudStorage/") {
+            let parts = path[range.upperBound...].split(separator: "/", maxSplits: 1).map(String.init)
+            let provider = parts.first?.replacingOccurrences(of: "-", with: " ") ?? "Cloud storage"
+            let inside = parts.count > 1 ? " › " + parts[1].replacingOccurrences(of: "/", with: " › ") : ""
+            return (provider, "externaldrive.badge.icloud", provider + inside)
+        }
+        if path.hasPrefix(LibraryManager.defaultDirectory.path) {
+            return ("This device only (app storage)", "internaldrive", path)
+        }
+        if path.contains("File Provider Storage") {
+            return ("Cloud storage (Files app)", "externaldrive.badge.icloud", path)
+        }
+        return ("Folder on this device", "folder", path)
     }
 }
