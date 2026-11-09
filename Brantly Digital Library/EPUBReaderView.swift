@@ -60,6 +60,23 @@ struct EPUBAnnotation: Identifiable, Codable, Hashable {
     let quote: String
     var note: String
     let created: Date
+    /// "highlight" or "underline"; annotations saved before underlining existed have none.
+    var style: String? = nil
+}
+
+/// What selecting text does in the EPUB reader.
+enum EPUBMarkupTool: String, CaseIterable, Identifiable {
+    case off = "Select", highlight = "Highlight", underline = "Underline"
+    var id: Self { self }
+    /// The style name shared with the page script and saved annotations.
+    var style: String? { self == .off ? nil : rawValue.lowercased() }
+    var systemImage: String {
+        switch self {
+        case .off: "text.cursor"
+        case .highlight: "highlighter"
+        case .underline: "underline"
+        }
+    }
 }
 
 struct EPUBArchiveLoader {
@@ -173,6 +190,10 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     /// it never replaces the book.
     var noticeMessage: String?
     var isLoading = false
+    /// While a tool is active, text is marked automatically as soon as it is selected.
+    var markupTool = EPUBMarkupTool.off {
+        didSet { applyMarkupTool() }
+    }
 
     #if os(iOS)
     /// iPadOS shows the book as swipeable pages; macOS keeps one scrolling column per chapter.
@@ -203,6 +224,7 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         let pageHandler = EPUBPageMessageHandler()
         configuration.userContentController.add(pageHandler, name: "epubPage")
+        configuration.userContentController.add(pageHandler, name: "epubAnnotate")
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         pageHandler.session = self
@@ -322,47 +344,29 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         }
     }
 
+    /// Marks the current selection with the active tool, or highlights when none is active.
     func highlightSelection() async {
+        let style = markupTool.style ?? "highlight"
         let script = """
         (() => {
           const selection = window.getSelection();
           const text = selection ? selection.toString().trim() : '';
           if (!text || selection.rangeCount === 0) return '';
-          const range = selection.getRangeAt(0);
-          // Wrap each text node in the selection so highlights can span paragraphs and styling.
-          let nodes = [];
-          const root = range.commonAncestorContainer;
-          if (root.nodeType === 3) { nodes = [root]; }
-          else {
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            while (walker.nextNode()) {
-              const node = walker.currentNode;
-              if (range.intersectsNode(node) && node.nodeValue.trim()) nodes.push(node);
-            }
-          }
-          let wrapped = false;
-          nodes.forEach(node => {
-            const start = node === range.startContainer ? range.startOffset : 0;
-            const end = node === range.endContainer ? range.endOffset : node.nodeValue.length;
-            if (start >= end) return;
-            const part = document.createRange();
-            part.setStart(node, start); part.setEnd(node, end);
-            const mark = document.createElement('mark');
-            mark.style.backgroundColor = '#ffd84d';
-            mark.style.color = 'inherit';
-            try { part.surroundContents(mark); wrapped = true; } catch (_) {}
-          });
-          if (!wrapped) return '';
+          if (!window.__bpWrapRange(selection.getRangeAt(0), '\(style)')) return '';
           selection.removeAllRanges();
           return text;
         })()
         """
-        guard let quote = try? await webView.evaluateJavaScript(script) as? String,
-              !quote.isEmpty,
-              chapters.indices.contains(chapterIndex) else {
-            noticeMessage = "Select some text in the book first, then choose Highlight."
+        guard let quote = try? await webView.evaluateJavaScript(script) as? String, !quote.isEmpty else {
+            noticeMessage = "Select some text in the book first, then choose Mark."
             return
         }
+        recordMarkup(quote: quote, style: style)
+    }
+
+    /// Saves text the page script has already marked.
+    fileprivate func recordMarkup(quote: String, style: String) {
+        guard chapters.indices.contains(chapterIndex) else { return }
         let chapter = chapters[chapterIndex]
         annotations.append(EPUBAnnotation(
             id: UUID(),
@@ -370,10 +374,69 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
             chapterTitle: chapter.title,
             quote: quote,
             note: "",
-            created: Date()
+            created: Date(),
+            style: style
         ))
         persistAnnotations()
     }
+
+    private func applyMarkupTool() {
+        webView.evaluateJavaScript("window.__bpTool = '\(markupTool.style ?? "")';")
+    }
+
+    /// Defines marking helpers on each page and watches for finished selections, which are
+    /// marked automatically while a tool is active. Wrapping each text node lets a mark span
+    /// paragraphs and styled runs.
+    private static let markupSupportScript = """
+    (() => {
+      if (window.__bpWrapRange) return;
+      const css = style => style === 'underline'
+        ? 'background:transparent;color:inherit;text-decoration:underline;text-decoration-color:#2f7de1;text-decoration-thickness:2px;text-underline-offset:3px;'
+        : 'background-color:#ffd84d;color:inherit;';
+      window.__bpTool = '';
+      window.__bpCSS = css;
+      window.__bpWrapRange = (range, style) => {
+        let nodes = [];
+        const root = range.commonAncestorContainer;
+        if (root.nodeType === 3) { nodes = [root]; }
+        else {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (range.intersectsNode(node) && node.nodeValue.trim()) nodes.push(node);
+          }
+        }
+        let wrapped = false;
+        nodes.forEach(node => {
+          const start = node === range.startContainer ? range.startOffset : 0;
+          const end = node === range.endContainer ? range.endOffset : node.nodeValue.length;
+          if (start >= end) return;
+          const part = document.createRange();
+          part.setStart(node, start); part.setEnd(node, end);
+          const mark = document.createElement('mark');
+          mark.setAttribute('style', css(style));
+          try { part.surroundContents(mark); wrapped = true; } catch (_) {}
+        });
+        return wrapped;
+      };
+      let timer = null, pointerDown = false;
+      const apply = () => {
+        if (!window.__bpTool || pointerDown) return;
+        const selection = window.getSelection();
+        const text = selection ? selection.toString().trim() : '';
+        if (!text || selection.rangeCount === 0) return;
+        const style = window.__bpTool;
+        if (window.__bpWrapRange(selection.getRangeAt(0), style)) {
+          selection.removeAllRanges();
+          window.webkit.messageHandlers.epubAnnotate.postMessage({ text: text, style: style });
+        }
+      };
+      const schedule = () => { clearTimeout(timer); timer = setTimeout(apply, 700); };
+      document.addEventListener('selectionchange', schedule);
+      document.addEventListener('mousedown', () => { pointerDown = true; });
+      document.addEventListener('mouseup', () => { pointerDown = false; schedule(); });
+    })();
+    """
 
     func addChapterNote() {
         let note = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -419,6 +482,8 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript(Self.markupSupportScript)
+        applyMarkupTool()
         applyAppearance()
         applySavedHighlights()
         let scroll = pendingScrollY
@@ -520,9 +585,10 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
 
     private func applySavedHighlights() {
         guard chapters.indices.contains(chapterIndex) else { return }
+        struct SavedMark: Encodable { let quote: String; let style: String }
         let quotes = annotations
             .filter { $0.chapterID == chapters[chapterIndex].id && !$0.quote.isEmpty }
-            .map(\.quote)
+            .map { SavedMark(quote: $0.quote, style: $0.style ?? "highlight") }
         guard !quotes.isEmpty,
               let data = try? JSONEncoder().encode(quotes),
               let json = String(data: data, encoding: .utf8) else { return }
@@ -531,15 +597,15 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
           const quotes = \(json);
           const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
           const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
-          quotes.forEach(quote => {
+          quotes.forEach(item => {
             for (const node of nodes) {
               if (!node.parentElement || node.parentElement.tagName === 'MARK') continue;
-              const index = node.nodeValue.indexOf(quote);
+              const index = node.nodeValue.indexOf(item.quote);
               if (index < 0) continue;
               const range = document.createRange();
-              range.setStart(node, index); range.setEnd(node, index + quote.length);
+              range.setStart(node, index); range.setEnd(node, index + item.quote.length);
               const mark = document.createElement('mark');
-              mark.style.backgroundColor = '#ffd84d'; mark.style.color = 'inherit';
+              mark.setAttribute('style', window.__bpCSS(item.style));
               try { range.surroundContents(mark); } catch (_) {}
               break;
             }
@@ -646,10 +712,21 @@ struct EPUBReaderView: View {
                     .labelStyle(.titleOnly)
                     .fixedSize()
                 }
-                Button("Highlight selection", systemImage: "highlighter") {
+                Menu {
+                    Picker("Markup tool", selection: $session.markupTool) {
+                        ForEach(EPUBMarkupTool.allCases) { tool in
+                            Label(tool.rawValue, systemImage: tool.systemImage).tag(tool)
+                        }
+                    }
+                } label: {
+                    Label(session.markupTool == .off ? "Markup" : session.markupTool.rawValue,
+                          systemImage: session.markupTool.systemImage)
+                }
+                .help("Choose Highlight or Underline, then select text to mark it automatically")
+                Button("Mark selection", systemImage: "checkmark.circle") {
                     Task { await session.highlightSelection() }
                 }
-                .help("Highlight selected EPUB text")
+                .help("Mark the selected text with the active tool, or highlight it")
             }
             }
             .labelStyle(.iconOnly)
@@ -745,8 +822,13 @@ private final class EPUBPageMessageHandler: NSObject, WKScriptMessageHandler {
     weak var session: EPUBReaderSession?
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let direction = message.body as? String else { return }
-        MainActor.assumeIsolated { session?.turnChapter(forward: direction == "next") }
+        if message.name == "epubAnnotate" {
+            guard let body = message.body as? [String: Any], let text = body["text"] as? String,
+                  let style = body["style"] as? String else { return }
+            MainActor.assumeIsolated { session?.recordMarkup(quote: text, style: style) }
+        } else if let direction = message.body as? String {
+            MainActor.assumeIsolated { session?.turnChapter(forward: direction == "next") }
+        }
     }
 }
 

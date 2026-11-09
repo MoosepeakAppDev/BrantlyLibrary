@@ -148,7 +148,26 @@ final class PDFReaderSession {
         for await _ in changes {
             if Task.isCancelled { return }
             updateSelectionState()
+            scheduleAutoMarkup()
         }
+    }
+
+    #if os(iOS)
+    private var autoMarkup: Task<Void, Never>?
+    #endif
+
+    /// On iPadOS an active markup tool marks a selection once it stops changing, since there
+    /// is no mouse-up to signal that dragging the selection handles has finished.
+    private func scheduleAutoMarkup() {
+        #if os(iOS)
+        autoMarkup?.cancel()
+        guard markupTool.subtype != nil, hasSelection else { return }
+        autoMarkup = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            self?.finishMarkupSelection()
+        }
+        #endif
     }
 
     /// Downloads the book first when it is only in the cloud, then opens it.
@@ -889,13 +908,8 @@ final class MarkupPDFView: PDFView {
               let text = currentSelection?.string,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         var items: [UIMenuElement] = []
-        // A drag ends a selection on macOS, so the active tool applies itself there. On iPadOS
-        // selections are adjusted with handles, so the active tool is offered here instead.
-        if readerSession.markupTool.subtype != nil {
-            items.append(UIAction(title: readerSession.markupTool.rawValue, image: UIImage(systemName: "highlighter")) { [weak readerSession] _ in
-                readerSession?.finishMarkupSelection()
-            })
-        }
+        // The active tool applies itself shortly after a selection settles; these items are for
+        // marking with a different style or color.
         items += Self.styles.map { style in
             UIMenu(title: style.0, children: Self.colors.map { color in
                 UIAction(title: color.0) { [weak readerSession] _ in
@@ -916,7 +930,7 @@ private struct SelectionMarkupBar: View {
         #if os(macOS)
         "\(tool.rawValue) active — drag over text to mark it. Choose Select to stop."
         #else
-        "\(tool.rawValue) active — select text, then choose \(tool.rawValue) from the menu. Choose Select to stop."
+        "\(tool.rawValue) active — select text and it is marked automatically. Choose Select to stop."
         #endif
     }
 
