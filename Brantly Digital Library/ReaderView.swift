@@ -130,7 +130,10 @@ final class PDFReaderSession {
         view.displayMode = mode
         #if os(iOS)
         // Page-by-page layouts use PDFKit's page view controller, which turns pages with a swipe.
-        view.usePageViewController(mode == .singlePage || mode == .twoUp, withViewOptions: nil)
+        let paged = mode == .singlePage || mode == .twoUp
+        // Horizontal turns pages sideways; continuous layouts keep scrolling vertically.
+        view.displayDirection = paged ? .horizontal : .vertical
+        view.usePageViewController(paged, withViewOptions: nil)
         #endif
         updateScaleState()
     }
