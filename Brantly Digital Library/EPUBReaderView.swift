@@ -169,8 +169,19 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     var noteText = ""
     var annotations: [EPUBAnnotation] = []
     var errorMessage: String?
+    /// A passing problem, such as nothing being selected to highlight. Unlike `errorMessage`,
+    /// it never replaces the book.
+    var noticeMessage: String?
     var isLoading = false
 
+    #if os(iOS)
+    /// iPadOS shows the book as swipeable pages; macOS keeps one scrolling column per chapter.
+    let isPaged = true
+    #else
+    let isPaged = false
+    #endif
+
+    private var pendingGoToEnd = false
     private var bookID: UUID?
     private var loadedPath: String?
     private var pendingScrollY = 0.0
@@ -190,9 +201,22 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     override init() {
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let pageHandler = EPUBPageMessageHandler()
+        configuration.userContentController.add(pageHandler, name: "epubPage")
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        pageHandler.session = self
         webView.navigationDelegate = self
+    }
+
+    /// Called from the page script when a swipe or edge tap goes past the first or last page.
+    fileprivate func turnChapter(forward: Bool) {
+        if forward {
+            nextChapter()
+        } else if chapterIndex > 0 {
+            pendingGoToEnd = true
+            previousChapter()
+        }
     }
 
     func load(_ book: Book) async {
@@ -305,10 +329,30 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
           const text = selection ? selection.toString().trim() : '';
           if (!text || selection.rangeCount === 0) return '';
           const range = selection.getRangeAt(0);
-          const mark = document.createElement('mark');
-          mark.style.backgroundColor = '#ffd84d';
-          mark.style.color = 'inherit';
-          try { range.surroundContents(mark); } catch (_) { return ''; }
+          // Wrap each text node in the selection so highlights can span paragraphs and styling.
+          let nodes = [];
+          const root = range.commonAncestorContainer;
+          if (root.nodeType === 3) { nodes = [root]; }
+          else {
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const node = walker.currentNode;
+              if (range.intersectsNode(node) && node.nodeValue.trim()) nodes.push(node);
+            }
+          }
+          let wrapped = false;
+          nodes.forEach(node => {
+            const start = node === range.startContainer ? range.startOffset : 0;
+            const end = node === range.endContainer ? range.endOffset : node.nodeValue.length;
+            if (start >= end) return;
+            const part = document.createRange();
+            part.setStart(node, start); part.setEnd(node, end);
+            const mark = document.createElement('mark');
+            mark.style.backgroundColor = '#ffd84d';
+            mark.style.color = 'inherit';
+            try { part.surroundContents(mark); wrapped = true; } catch (_) {}
+          });
+          if (!wrapped) return '';
           selection.removeAllRanges();
           return text;
         })()
@@ -316,7 +360,7 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         guard let quote = try? await webView.evaluateJavaScript(script) as? String,
               !quote.isEmpty,
               chapters.indices.contains(chapterIndex) else {
-            errorMessage = "Select text in the chapter before highlighting."
+            noticeMessage = "Select some text in the book first, then choose Highlight."
             return
         }
         let chapter = chapters[chapterIndex]
@@ -360,7 +404,10 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
 
     func savePosition(completion: (() -> Void)? = nil) {
         guard bookID != nil else { completion?(); return }
-        webView.evaluateJavaScript("window.scrollY") { [weak self] result, _ in
+        let positionScript = isPaged
+            ? "(() => { const e = document.scrollingElement || document.documentElement; return e.scrollLeft / Math.max(1, e.scrollWidth); })()"
+            : "window.scrollY"
+        webView.evaluateJavaScript(positionScript) { [weak self] result, _ in
             Task { @MainActor in
                 guard let self else { return }
                 let scroll = (result as? NSNumber)?.doubleValue ?? 0
@@ -376,7 +423,16 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         applySavedHighlights()
         let scroll = pendingScrollY
         pendingScrollY = 0
-        if scroll > 0 { webView.evaluateJavaScript("window.scrollTo(0, \(scroll))") }
+        if isPaged {
+            if pendingGoToEnd {
+                pendingGoToEnd = false
+                webView.evaluateJavaScript("window.__bpGoto('end')")
+            } else if scroll > 0 {
+                webView.evaluateJavaScript("window.__bpGoto(\(scroll))")
+            }
+        } else if scroll > 0 {
+            webView.evaluateJavaScript("window.scrollTo(0, \(scroll))")
+        }
         if let query = pendingSearch {
             pendingSearch = nil
             let configuration = WKFindConfiguration()
@@ -392,20 +448,75 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     }
 
     private func applyAppearance() {
-        let script = """
+        var script = """
         document.documentElement.style.background='\(theme.background)';
         document.body.style.background='\(theme.background)';
         document.body.style.color='\(theme.foreground)';
         document.body.style.fontSize='\(fontSize)px';
         document.body.style.lineHeight='1.65';
-        document.body.style.maxWidth='760px';
-        document.body.style.margin='0 auto';
-        document.body.style.padding='48px 56px 96px';
         document.body.style.boxSizing='border-box';
         Array.from(document.querySelectorAll('img,svg')).forEach(e => e.style.maxWidth='100%');
         """
+        script += isPaged ? Self.pagedLayoutScript : """
+        document.body.style.maxWidth='760px';
+        document.body.style.margin='0 auto';
+        document.body.style.padding='48px 56px 96px';
+        """
         webView.evaluateJavaScript(script)
     }
+
+    /// Lays the chapter out as full-width columns, one per page, and turns pages by swiping or
+    /// tapping the left and right edges. Going past either end asks the app for the adjacent chapter.
+    private static let pagedLayoutScript = """
+    (() => {
+      const el = document.scrollingElement || document.documentElement;
+      const width = () => window.innerWidth;
+      const pageCount = () => Math.max(1, Math.round(el.scrollWidth / width()));
+      const fraction = el.scrollWidth > 0 ? el.scrollLeft / el.scrollWidth : 0;
+      document.documentElement.style.cssText += ';height:100%;overflow:hidden;';
+      const body = document.body.style;
+      body.margin = '0';
+      body.maxWidth = 'none';
+      body.height = '100vh';
+      body.padding = '36px 40px';
+      body.columnWidth = 'calc(100vw - 80px)';
+      body.columnGap = '80px';
+      body.columnFill = 'auto';
+      window.__bpGoto = target => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const last = pageCount() - 1;
+          const page = target === 'end' ? last : Math.min(last, Math.round(target * pageCount()));
+          el.scrollTo({ left: page * width() });
+        }));
+      };
+      window.__bpGoto(fraction);
+      if (window.__bpInstalled) return;
+      window.__bpInstalled = true;
+      const turn = direction => {
+        const page = Math.round(el.scrollLeft / width()) + direction;
+        if (page < 0) { window.webkit.messageHandlers.epubPage.postMessage('previous'); return; }
+        if (page >= pageCount()) { window.webkit.messageHandlers.epubPage.postMessage('next'); return; }
+        el.scrollTo({ left: page * width(), behavior: 'smooth' });
+      };
+      const hasSelection = () => (window.getSelection().toString() || '').length > 0;
+      let start = null;
+      document.addEventListener('touchstart', event => {
+        const touch = event.changedTouches[0];
+        start = { x: touch.clientX, y: touch.clientY, selecting: hasSelection() };
+      }, { passive: true });
+      document.addEventListener('touchend', event => {
+        if (!start || start.selecting || hasSelection()) { start = null; return; }
+        const touch = event.changedTouches[0];
+        const dx = touch.clientX - start.x, dy = touch.clientY - start.y;
+        start = null;
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { turn(dx < 0 ? 1 : -1); return; }
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+          if (touch.clientX < width() * 0.2) turn(-1);
+          else if (touch.clientX > width() * 0.8) turn(1);
+        }
+      }, { passive: true });
+    })();
+    """
 
     private func applySavedHighlights() {
         guard chapters.indices.contains(chapterIndex) else { return }
@@ -465,6 +576,7 @@ struct EPUBReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            EPUBToolbarContainer {
             HStack(spacing: 10) {
                 Button("Back", systemImage: "chevron.backward") { session.goBack() }
                     .disabled(!session.canGoBack)
@@ -539,6 +651,7 @@ struct EPUBReaderView: View {
                 }
                 .help("Highlight selected EPUB text")
             }
+            }
             .labelStyle(.iconOnly)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -561,6 +674,12 @@ struct EPUBReaderView: View {
         }
         .task { await session.load(book) }
         .onDisappear { session.savePosition() }
+        .alert("EPUB reader", isPresented: Binding(
+            get: { session.noticeMessage != nil },
+            set: { if !$0 { session.noticeMessage = nil } }
+        )) {
+            Button("OK") { session.noticeMessage = nil }
+        } message: { Text(session.noticeMessage ?? "") }
     }
 }
 
@@ -619,4 +738,27 @@ private struct EPUBWebView: View {
     let session: EPUBReaderSession
 
     var body: some View { HostedPlatformView(view: session.webView) }
+}
+
+/// Receives page-turn requests from the paged EPUB layout script.
+private final class EPUBPageMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var session: EPUBReaderSession?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let direction = message.body as? String else { return }
+        MainActor.assumeIsolated { session?.turnChapter(forward: direction == "next") }
+    }
+}
+
+/// On iPadOS the long reading toolbar scrolls sideways so every control stays reachable.
+private struct EPUBToolbarContainer<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        #if os(iOS)
+        ScrollView(.horizontal, showsIndicators: false) { content }
+        #else
+        content
+        #endif
+    }
 }
