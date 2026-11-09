@@ -888,16 +888,37 @@ final class MarkupPDFView: PDFView {
         guard window != nil else { return }
         // PDFKit's internal document view receives mouse events, so observe the
         // completed gesture instead of overriding PDFView.mouseUp.
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                self?.trackSelectionGesture(event)
+                guard let self else { return event }
+                if event.type == .keyDown { return self.turnPage(for: event) ? nil : event }
+                self.trackSelectionGesture(event)
+                return event
             }
-            return event
         }
     }
 
     isolated deinit {
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+    }
+
+    /// Left and right arrow keys turn pages while this view has keyboard focus. Up and down
+    /// keep scrolling as usual. Returns true when the key was used.
+    private func turnPage(for event: NSEvent) -> Bool {
+        guard event.window === window,
+              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              let responder = window?.firstResponder as? NSView,
+              responder === self || responder.isDescendant(of: self) else { return false }
+        switch event.keyCode {
+        case 124 where canGoToNextPage:
+            goToNextPage(nil)
+            return true
+        case 123 where canGoToPreviousPage:
+            goToPreviousPage(nil)
+            return true
+        default:
+            return false
+        }
     }
 
     override func magnify(with event: NSEvent) {

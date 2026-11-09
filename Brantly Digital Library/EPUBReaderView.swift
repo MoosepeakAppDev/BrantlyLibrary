@@ -495,9 +495,16 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
             } else if scroll > 0 {
                 webView.evaluateJavaScript("window.__bpGoto(\(scroll))")
             }
+        } else if pendingGoToEnd {
+            pendingGoToEnd = false
+            webView.evaluateJavaScript("window.scrollTo(0, document.documentElement.scrollHeight)")
         } else if scroll > 0 {
             webView.evaluateJavaScript("window.scrollTo(0, \(scroll))")
         }
+        #if os(macOS)
+        // Give the page keyboard focus so the arrow keys turn pages, unless a field is being edited.
+        if let window = webView.window, !(window.firstResponder is NSText) { window.makeFirstResponder(webView) }
+        #endif
         if let query = pendingSearch {
             pendingSearch = nil
             let configuration = WKFindConfiguration()
@@ -526,9 +533,65 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         document.body.style.maxWidth='760px';
         document.body.style.margin='0 auto';
         document.body.style.padding='48px 56px 96px';
-        """
+        """ + Self.scrolledNavigationScript
         webView.evaluateJavaScript(script)
     }
+
+    /// Lets the scrolling layout move between chapters like pages: scrolling past the end or the
+    /// start continues into the next or previous chapter, and the arrow keys turn pages.
+    private static let scrolledNavigationScript = """
+    (() => {
+      if (window.__bpScrollInstalled) return;
+      window.__bpScrollInstalled = true;
+      const post = message => window.webkit.messageHandlers.epubPage.postMessage(message);
+      const el = () => document.scrollingElement || document.documentElement;
+      const atBottom = () => el().scrollTop + window.innerHeight >= el().scrollHeight - 2;
+      const atTop = () => el().scrollTop <= 0;
+      let lastWheel = 0, startedAtEdge = false, accumulated = 0, cooldownUntil = 0;
+      // A scroll gesture must begin at the edge, so momentum from scrolling down the chapter
+      // never carries on into the next one.
+      window.addEventListener('wheel', event => {
+        const now = Date.now();
+        if (now < cooldownUntil || event.deltaY === 0) return;
+        const forward = event.deltaY > 0;
+        if (now - lastWheel > 150) {
+          accumulated = 0;
+          startedAtEdge = forward ? atBottom() : atTop();
+        }
+        lastWheel = now;
+        if (!startedAtEdge) return;
+        if (forward ? !atBottom() : !atTop()) { accumulated = 0; return; }
+        accumulated += Math.abs(event.deltaY);
+        if (accumulated > 90) {
+          cooldownUntil = now + 1000;
+          accumulated = 0;
+          post(forward ? 'next' : 'previous');
+        }
+      }, { passive: true });
+      window.addEventListener('keydown', event => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.target && /input|textarea|select/i.test(event.target.tagName)) return;
+        const now = Date.now();
+        const goTo = direction => {
+          event.preventDefault();
+          if (event.repeat || now < cooldownUntil) return;
+          cooldownUntil = now + 600;
+          post(direction > 0 ? 'next' : 'previous');
+        };
+        const scrollPage = direction => {
+          event.preventDefault();
+          el().scrollBy({ top: direction * window.innerHeight * 0.9, behavior: 'smooth' });
+        };
+        switch (event.key) {
+          case 'ArrowRight': (atBottom() ? goTo(1) : scrollPage(1)); break;
+          case 'ArrowLeft': (atTop() ? goTo(-1) : scrollPage(-1)); break;
+          case 'ArrowDown': case 'PageDown': if (atBottom()) goTo(1); break;
+          case 'ArrowUp': case 'PageUp': if (atTop()) goTo(-1); break;
+          case ' ': if (!event.shiftKey && atBottom()) goTo(1); else if (event.shiftKey && atTop()) goTo(-1); break;
+        }
+      });
+    })();
+    """
 
     /// Lays the chapter out as full-width columns, one per page, and turns pages by swiping or
     /// tapping the left and right edges. Going past either end asks the app for the adjacent chapter.
@@ -564,6 +627,14 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         el.scrollTo({ left: page * width(), behavior: 'smooth' });
       };
       const hasSelection = () => (window.getSelection().toString() || '').length > 0;
+      // A hardware keyboard turns pages too.
+      document.addEventListener('keydown', event => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.target && /input|textarea|select/i.test(event.target.tagName)) return;
+        const forward = ['ArrowRight', 'PageDown'].includes(event.key) || (event.key === ' ' && !event.shiftKey);
+        const backward = ['ArrowLeft', 'PageUp'].includes(event.key) || (event.key === ' ' && event.shiftKey);
+        if (forward || backward) { event.preventDefault(); turn(forward ? 1 : -1); }
+      });
       let start = null;
       document.addEventListener('touchstart', event => {
         const touch = event.changedTouches[0];
