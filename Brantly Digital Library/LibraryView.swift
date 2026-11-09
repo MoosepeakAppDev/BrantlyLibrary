@@ -4,25 +4,56 @@ struct LibraryView: View {
     @Environment(LibraryManager.self) private var library
     @Environment(FileImporter.self) private var importer
     @Environment(ReaderWorkspace.self) private var readers
+    @Environment(WatchedFolderManager.self) private var watchedFolder
+    @Environment(\.openWindow) private var openWindow
     private var browser: LibraryBrowserState { readers.browser }
     @State private var showStorage = false
     @State private var showResearch = false
+    @State private var showImportReferences = false
+    @State private var showAddByIdentifier = false
+    @State private var showWatchedFolder = false
+    @State private var showCreateCollection = false
+    @State private var showingAcademicSearch = false
+    @State private var inlineEditingBookID: UUID?
+    @State private var conflictBook: Book?
+    @State private var sidebarSelection = LibrarySidebarSelection.all
+    @State private var statusBook: Book?
+    /// Sends a DOI or arXiv ID found in an imported PDF to Crossref or arXiv to fill its details.
+    @AppStorage(FileImporter.lookUpKey) private var lookUpOnImport = true
+    /// The reference-only record a file is being attached to.
+    @State private var attaching: Book?
+    /// File modification dates for the Date Modified sort and column.
+    @State private var modifiedDates: [UUID: Date] = [:]
 
     private var filteredBooks: [Book] {
-        library.books.filter { book in
+        let matches = library.books.filter { book in
             (browser.category == nil || book.category == browser.category) &&
-            (browser.format == nil || book.format == browser.format) &&
+            (browser.format == nil || (book.hasFile && book.format == browser.format)) &&
+            (browser.referenceKind == nil || book.research.kind == browser.referenceKind) &&
+            (browser.flag == nil || book.flag == browser.flag) &&
+            (sidebarSelection != .flagged || book.flag != nil) &&
+            (sidebarSelection != .conflicts || book.conflictOf != nil) &&
             (browser.tag.isEmpty || book.tags.contains(browser.tag)) &&
-            (browser.query.isEmpty || ([book.title, book.author, book.series ?? ""] + book.tags)
+            (sidebarSelection.genre == nil || book.genre == sidebarSelection.genre) &&
+            (sidebarSelection != .recentlyRead || book.lastOpenDate != nil) &&
+            (sidebarSelection.projectName == nil || book.research.projects[sidebarSelection.projectName ?? ""] != nil) &&
+            (browser.query.isEmpty || ([book.title, book.author, book.series ?? "", book.genre?.rawValue ?? "", book.research.container] + book.tags)
                 .contains { $0.localizedStandardContains(browser.query) })
-        }.sorted {
-            switch browser.sort {
-            case "Title": return $0.title.localizedStandardCompare($1.title) == .orderedAscending
-            case "Author": return $0.author.localizedStandardCompare($1.author) == .orderedAscending
-            case "Rating": return ($0.rating ?? 0) > ($1.rating ?? 0)
-            default: return $0.addedDate > $1.addedDate
-            }
         }
+        return BookSorter.sorted(matches, by: browser.sort, ascending: browser.ascending, modified: modifiedDates)
+    }
+
+    private func attach(_ url: URL, to id: UUID) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do { try library.attachFile(url, to: id) }
+        catch { library.errorMessage = "Could not attach the file: \(error.localizedDescription)" }
+    }
+
+    /// Changes whenever modification dates could be out of date: books added or removed,
+    /// a reader opened or closed, or a view that shows them selected.
+    private var modifiedDatesKey: String {
+        "\(library.books.count)|\(readers.dockedBook?.id.uuidString ?? "")|\(browser.sort == .dateModified || !browser.grid)"
     }
 
     var body: some View {
@@ -30,95 +61,126 @@ struct LibraryView: View {
         @Bindable var importer = importer
         @Bindable var library = library
         NavigationSplitView {
-            List {
-                Section("LIBRARY") {
-                    Button {
-                        browser.category = nil
-                        browser.format = nil
-                        browser.tag = ""
-                        browser.query = ""
-                    } label: {
-                        Label("All books · \(library.books.count)", systemImage: "books.vertical")
-                    }
-                }
-                Section("Research") {
-                    Button("Research workspace", systemImage: "rectangle.3.group") { showResearch = true }
-                }
-                Section("Categories") {
-                    Picker("Category", selection: $browser.category) {
-                        Text("All categories").tag(nil as BookCategory?)
-                        ForEach(BookCategory.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                    }
-                    .labelsHidden()
-                }
-                Section("Formats") {
-                    Picker("Format", selection: $browser.format) {
-                        Text("All formats").tag(nil as BookFormat?)
-                        ForEach(BookFormat.allCases) { Text($0.rawValue).tag(Optional($0)) }
-                    }
-                    .labelsHidden()
-                }
-                Section("Tags") {
-                    Picker("Tag", selection: $browser.tag) {
-                        Text("All tags").tag("")
-                        ForEach(Array(Set(library.books.flatMap(\.tags))).sorted(), id: \.self) {
-                            Text($0).tag($0)
-                        }
-                    }
-                    .labelsHidden()
-                }
-                Section {
-                    Text("A little space for\nyour next great read.")
-                        .font(.system(.title3, design: .serif))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical)
-                }
-            }
-            .navigationTitle("Brantly")
-            .navigationSplitViewColumnWidth(min: 190, ideal: 220)
-        } content: {
-            BookshelfContent(
-                books: filteredBooks,
-                libraryIsEmpty: library.books.isEmpty,
-                isImporting: importer.isImporting,
+            LibrarySidebar(
+                books: library.books,
+                projectNames: library.projectNames,
+                selection: $sidebarSelection,
                 importProgress: importer.importProgress,
-                sort: $browser.sort,
-                grid: $browser.grid,
-                selectedID: $browser.selectedID,
-                importBooks: { importer.isPresented = true }
+                isImporting: importer.isImporting,
+                openAcademicSearch: { showingAcademicSearch = true },
+                openResearchWorkspace: { showResearch = true },
+                createCollection: { showCreateCollection = true },
+                showStorage: { showStorage = true },
+                importFiles: { importer.isPresented = true }
             )
-            .frame(minWidth: 350)
-            .navigationSplitViewColumnWidth(min: 350, ideal: 560, max: 1000)
-            .searchable(text: $browser.query, prompt: "Title, author, series, or tag")
+            .onChange(of: sidebarSelection) { _, selection in
+                applySidebarSelection(selection)
+            }
+            .navigationSplitViewColumnWidth(min: 240, ideal: 270, max: 330)
+        } content: {
+            LibraryContentColumn(
+                showingAcademicSearch: showingAcademicSearch,
+                books: filteredBooks,
+                allBooks: library.books,
+                importer: importer,
+                browser: browser,
+                modifiedDates: $modifiedDates,
+                modifiedDatesKey: modifiedDatesKey
+            )
             .toolbar {
                 Button { showStorage = true } label: { Label("Library storage", systemImage: "externaldrive") }
-                Button { importer.isPresented = true } label: { Label("Import books", systemImage: "plus") }
-                    .disabled(importer.isImporting)
+                Button { openWindow(id: ResearchBrowserView.windowID) } label: { Label("Research browser", systemImage: "globe") }
+                    .help("Search Google Scholar or your library and import PDF links")
+                Button { openWindow(id: QuickCiteView.windowID) } label: { Label("Quick Cite", systemImage: "quote.bubble") }
+                    .help("Open Quick Cite (⌃⌘C) to copy citations while writing")
+                Menu {
+                    Button("Import Books and PDFs…", systemImage: "doc.badge.plus") { importer.isPresented = true }
+                    Button("Import and Clean Up Books…", systemImage: "wand.and.stars") {
+                        browser.cleanupRequest = BookCleanupRequest(mode: .importing)
+                    }
+                    Button("Add by Identifier (DOI, ISBN, PMID, arXiv)…", systemImage: "number") { showAddByIdentifier = true }
+                    Button("Import References (RIS, BibTeX)…", systemImage: "square.and.arrow.down") { showImportReferences = true }
+                    Button("Watched Folder…", systemImage: "folder.badge.gearshape") { showWatchedFolder = true }
+                    Divider()
+                    Button("Clean Up All Book Metadata…", systemImage: "books.vertical") {
+                        browser.cleanUp(Set(library.books.map(\.id)), in: library.books)
+                    }
+                    .disabled(!library.books.contains { $0.research.kind == .book })
+                    Divider()
+                    Toggle("Automatically Find Metadata for New Imports", isOn: $lookUpOnImport)
+                } label: {
+                    Label("Add to library", systemImage: "plus")
+                } primaryAction: {
+                    importer.isPresented = true
+                }
+                .disabled(importer.isImporting)
+                .help("Import books and PDFs. Hold for more ways to add references.")
             }
         } detail: {
-            if readers.dockedBook != nil && readers.placement == .side {
+            if showingAcademicSearch {
+                EmbeddedAcademicSearchView(close: { showingAcademicSearch = false })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .navigationSplitViewColumnWidth(min: 600, ideal: 1100)
+            } else if readers.dockedBook != nil && readers.placement == .side {
                 DockedReaderPanel()
                     .frame(minWidth: 330)
                     .navigationSplitViewColumnWidth(min: 330, ideal: 600)
+            } else if browser.selectedIDs.count > 1 {
+                MultipleSelectionPanel(books: library.books.filter { browser.selectedIDs.contains($0.id) }, browser: browser)
+                    .navigationTitle("\(browser.selectedIDs.count) selected")
             } else if let book = library.books.first(where: { $0.id == browser.selectedID }) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        BookCard(book: book, selected: false)
-                            .frame(maxWidth: 230)
-                            .frame(maxWidth: .infinity)
-                        HStack {
-                            Button(book.format == .pdf ? "Read book" : "Reader details") {
-                                var opened = book
-                                opened.lastOpenDate = Date()
-                                library.updateBook(opened)
-                                readers.dock(opened)
+                TabView {
+                    HSplitView {
+                        if book.hasFile, [.pdf, .epub, .kepub].contains(book.format) {
+                            DetailDocumentPreview(book: book)
+                                .frame(minWidth: 300, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        if inlineEditingBookID == book.id {
+                            EditMetadataView(
+                                book: book,
+                                compact: true,
+                                close: { inlineEditingBookID = nil }
+                            )
+                            .frame(minWidth: 360, idealWidth: 430, maxWidth: 520, maxHeight: .infinity)
+                        } else {
+                        ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if !book.hasFile || ![.pdf, .epub, .kepub].contains(book.format) {
+                            BookCard(book: book, selected: false)
+                                .frame(maxWidth: 230)
+                                .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
-                            ShareLink(item: URL(fileURLWithPath: book.filePath)) {
-                                Label("Share file", systemImage: "square.and.arrow.up")
+                        HStack {
+                            if book.hasFile {
+                                Button("Open in Reader") {
+                                    var opened = book
+                                    opened.lastOpenDate = Date()
+                                    library.updateBook(opened)
+                                    readers.dock(opened)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                ShareLink(item: URL(fileURLWithPath: book.filePath)) {
+                                    Label("Share file", systemImage: "square.and.arrow.up")
+                                }
+                            } else {
+                                Button("Attach file…", systemImage: "paperclip") { attaching = book }
+                                    .buttonStyle(.borderedProminent)
                             }
                         }
-                        LabeledContent("Category", value: book.category.rawValue)
+                        .fileImporter(isPresented: Binding(get: { attaching != nil }, set: { if !$0 { attaching = nil } }),
+                                      allowedContentTypes: FileImporter.contentTypes) { result in
+                            guard let target = attaching else { return }
+                            attaching = nil
+                            if case .success(let url) = result { attach(url, to: target.id) }
+                        }
+                        GroupBox("Metadata") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                LabeledContent("Title", value: book.title)
+                                LabeledContent("Authors", value: book.author)
+                                LabeledContent("Type", value: book.research.kind.rawValue)
+                                LabeledContent("Category", value: book.category.rawValue)
+                                if let genre = book.genre { LabeledContent("Genre", value: genre.rawValue) }
+                                LabeledContent("Format", value: book.kindLabel)
                         if let published = book.publicationDateText {
                             LabeledContent("Published", value: published)
                         } else if let date = book.publicationDate {
@@ -126,12 +188,85 @@ struct LibraryView: View {
                         }
                         if let publisher = book.publisher { LabeledContent("Publisher", value: publisher) }
                         if let place = book.publicationPlace { LabeledContent("Publication place", value: place) }
-                        if let year = book.copyrightYear { LabeledContent("Copyright year", value: year) }
-                        LabeledContent("Rating", value: "\(book.rating ?? 0) / 5")
-                        LabeledContent("File size", value: ByteCountFormatter.string(fromByteCount: book.fileSize, countStyle: .file))
-                        if !book.tags.isEmpty { Text(book.tags.joined(separator: " · ")).foregroundStyle(.teal) }
-                        if let description = book.description, !description.isEmpty { Text(description) }
-                        Text(book.format == .pdf
+                                if let year = book.copyrightYear { LabeledContent("Copyright year", value: year) }
+                                if let series = book.series, !series.isEmpty { LabeledContent("Series", value: series) }
+                                if let index = book.seriesIndex { LabeledContent("Series number", value: String(index)) }
+                                if let isbn = book.isbn, !isbn.isEmpty { LabeledContent("ISBN", value: isbn) }
+                                if !book.research.doi.isEmpty { LabeledContent("DOI", value: book.research.doi) }
+                                OpenAlexCitationMetricView(book: book)
+                                if !book.research.pmid.isEmpty { LabeledContent("PMID", value: book.research.pmid) }
+                                if !book.research.arxivID.isEmpty { LabeledContent("arXiv", value: book.research.arxivID) }
+                                if !book.research.issn.isEmpty { LabeledContent("ISSN", value: book.research.issn) }
+                                if !book.research.container.isEmpty { LabeledContent("Publication", value: book.research.container) }
+                                if !book.research.volume.isEmpty { LabeledContent("Volume", value: book.research.volume) }
+                                if !book.research.issue.isEmpty { LabeledContent("Issue", value: book.research.issue) }
+                                if !book.research.pages.isEmpty { LabeledContent("Pages", value: book.research.pages) }
+                                if !book.research.edition.isEmpty { LabeledContent("Edition", value: book.research.edition) }
+                                if !book.research.editors.isEmpty { LabeledContent("Editors", value: book.research.editors) }
+                                if !book.research.accessed.isEmpty { LabeledContent("Accessed", value: book.research.accessed) }
+                                if !book.research.citationKey.isEmpty { LabeledContent("Citation key", value: book.research.citationKey) }
+                                if !book.research.url.isEmpty { LabeledContent("URL", value: book.research.url) }
+                                if !book.research.institution.isEmpty { LabeledContent("Institution", value: book.research.institution) }
+                                if !book.research.thesisType.isEmpty { LabeledContent("Thesis type", value: book.research.thesisType) }
+                                if !book.research.reportNumber.isEmpty { LabeledContent("Report number", value: book.research.reportNumber) }
+                                if !book.research.question.isEmpty { LabeledContent("Research question", value: book.research.question) }
+                                if !book.research.framework.isEmpty { LabeledContent("Framework", value: book.research.framework) }
+                                if !book.research.methods.isEmpty { LabeledContent("Methods", value: book.research.methods) }
+                                if !book.research.population.isEmpty { LabeledContent("Population", value: book.research.population) }
+                                if !book.research.findings.isEmpty { LabeledContent("Findings", value: book.research.findings) }
+                                if !book.research.limitations.isEmpty { LabeledContent("Limitations", value: book.research.limitations) }
+                                if !book.research.interpretation.isEmpty { LabeledContent("Interpretation", value: book.research.interpretation) }
+                                if !book.research.evidencePage.isEmpty { LabeledContent("Evidence page", value: book.research.evidencePage) }
+                                if !book.research.notes.isEmpty { LabeledContent("Research notes", value: book.research.notes) }
+                                if !book.research.statusChecked.isEmpty { LabeledContent("Status checked", value: book.research.statusChecked) }
+                                if !book.research.metadataSource.isEmpty { LabeledContent("Metadata source", value: book.research.metadataSource) }
+                                if !book.research.projects.isEmpty {
+                                    LabeledContent("Collections", value: book.research.projects.keys.sorted().formatted())
+                                }
+                            }
+                            .padding(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        LabeledContent("Rating") {
+                            StarRatingControl(rating: Binding(
+                                get: { book.rating ?? 0 },
+                                set: { value in
+                                    var updated = book
+                                    updated.rating = value
+                                    library.updateBook(updated)
+                                }
+                            ))
+                        }
+                        LabeledContent("Flag") {
+                            BookFlagPicker(flag: Binding(
+                                get: { book.flag },
+                                set: { value in
+                                    var updated = book
+                                    updated.flag = value
+                                    library.updateBook(updated)
+                                }
+                            ))
+                        }
+                        LabeledContent("File", value: book.hasFile
+                                       ? ByteCountFormatter.string(fromByteCount: book.fileSize, countStyle: .file)
+                                       : "None — reference only")
+                        if !book.tags.isEmpty {
+                            GroupBox("Keywords") {
+                                Text(book.tags.joined(separator: " · "))
+                                    .foregroundStyle(.teal)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        if let description = book.description, !description.isEmpty {
+                            GroupBox("Abstract") {
+                                Text(description)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        Text(!book.hasFile
+                             ? "This reference has no file yet. Attach a PDF or e-book to read and annotate it."
+                             : book.format == .pdf
                              ? "Choose a markup tool and color, then drag over text to mark passages continuously. Choose Select to stop. Add page notes from the notebook."
                              : "This file is stored in your library. In-app reading and conversion for this browser.format are not available yet.")
                             .font(.callout).foregroundStyle(.secondary)
@@ -146,11 +281,62 @@ struct LibraryView: View {
                                 RISExporter.export(book) { library.errorMessage = $0 }
                             }
                         }
-                        Button("Edit metadata") { browser.editing = book }
+                        Button("Edit metadata", systemImage: "slider.horizontal.3") {
+                            inlineEditingBookID = book.id
+                        }
+                        if book.conflictOf != nil {
+                            Button("Resolve Simultaneous Edit…", systemImage: "arrow.triangle.merge") {
+                                conflictBook = book
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        Menu("Collections", systemImage: "folder") {
+                            if library.projectNames.isEmpty {
+                                Button("Create Collection…") { showCreateCollection = true }
+                            } else {
+                                ForEach(library.projectNames, id: \.self) { collection in
+                                    Toggle(collection, isOn: Binding(
+                                        get: { book.research.projects[collection] != nil },
+                                        set: { isIncluded in
+                                            var updated = book
+                                            if isIncluded {
+                                                updated.research.projects[collection] = .inbox
+                                            } else {
+                                                updated.research.projects.removeValue(forKey: collection)
+                                            }
+                                            library.updateBook(updated)
+                                        }
+                                    ))
+                                }
+                                Divider()
+                                Button("New Collection…") { showCreateCollection = true }
+                            }
+                        }
+                        Button("Check Retraction & Open Access…", systemImage: "checkmark.shield") { statusBook = book }
+                            .disabled(CrossrefService.normalizedDOI(book.research.doi) == nil)
+                        if !book.research.retractionNotice.isEmpty {
+                            Label(book.research.retractionNotice, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        }
+                        if let url = URL(string: book.research.openAccessPDF), !book.research.openAccessPDF.isEmpty {
+                            Link("Open access PDF", destination: url)
+                        }
                         Button("Remove from library", role: .destructive) { browser.removing = book }
                     }
                     .padding(24)
+                        }
+                        .frame(minWidth: 330, idealWidth: 430)
+                        }
+                    }
+                    .tabItem { Label("Details", systemImage: "info.circle") }
+
+                    RelatedWorkView(book: book)
+                        .tabItem { Label("Related Work", systemImage: "point.3.connected.trianglepath.dotted") }
+
+                    WorkNotesView(book: book)
+                        .tabItem { Label("Notes", systemImage: "note.text") }
                 }
+                .padding(.top, 12)
                 .navigationTitle("Book details")
             } else {
                 VStack(spacing: 12) {
@@ -165,8 +351,44 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .sheet(isPresented: $showResearch) { ResearchWorkspaceView() }
+        .inspector(isPresented: $showResearch) {
+            ResearchWorkspaceView(close: { showResearch = false })
+                .inspectorColumnWidth(min: 620, ideal: 760, max: 1000)
+        }
         .sheet(isPresented: $showStorage) { LibraryStorageView() }
+        .sheet(item: $browser.cleanupRequest) { BookCleanupView(request: $0) }
+        .confirmationDialog(
+            "Remove \(browser.removingIDs?.count ?? 0) items from your library?",
+            isPresented: Binding(get: { browser.removingIDs != nil }, set: { if !$0 { browser.removingIDs = nil } })
+        ) {
+            Button("Remove \(browser.removingIDs?.count ?? 0) Items", role: .destructive) {
+                if let ids = browser.removingIDs {
+                    if ids.contains(where: { $0 == readers.dockedBook?.id }) { readers.closeAll() }
+                    library.removeBooks(ids)
+                    browser.selectedIDs.subtract(ids)
+                }
+                browser.removingIDs = nil
+            }
+        } message: {
+            Text("Their records are removed from the catalog. The original files and managed copies are kept.")
+        }
+        .sheet(isPresented: $showImportReferences) { ImportReferencesView() }
+        .sheet(isPresented: $showAddByIdentifier) { AddByIdentifierView() }
+        .sheet(isPresented: $showWatchedFolder) { WatchedFolderView() }
+        .sheet(isPresented: $showCreateCollection) {
+            NewLibraryCollectionView(selectedBookID: browser.selectedID)
+        }
+        .sheet(isPresented: $importer.isReviewPresented) { ImportReviewView() }
+        .sheet(item: $conflictBook) { conflict in
+            if let originalID = conflict.conflictOf,
+               let original = library.books.first(where: { $0.id == originalID }) {
+                ConflictResolutionView(original: original, conflict: conflict)
+            } else {
+                ContentUnavailableView("Original Record Unavailable", systemImage: "exclamationmark.triangle")
+            }
+        }
+        .sheet(item: $statusBook) { ArticleStatusView(book: $0) }
+        .task { await watchedFolder.run(importer: importer, library: library) }
         .tint(.teal)
         .fileImporter(isPresented: $importer.isPresented, allowedContentTypes: FileImporter.contentTypes, allowsMultipleSelection: true) { result in
             switch result {
@@ -174,7 +396,6 @@ struct LibraryView: View {
             case .failure(let error): library.errorMessage = error.localizedDescription
             }
         }
-        .sheet(item: $browser.editing) { EditMetadataView(book: $0) }
         .alert("Library issue", isPresented: Binding(get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
             Button("OK") { library.errorMessage = nil }
         } message: { Text(library.errorMessage ?? "") }
@@ -185,22 +406,482 @@ struct LibraryView: View {
             }
         } message: { Text("The original file and managed copy will be kept.") }
     }
+
+    private func applySidebarSelection(_ selection: LibrarySidebarSelection) {
+        browser.category = selection.category
+        browser.format = selection.format
+        browser.referenceKind = selection.referenceKind
+        browser.flag = selection.flag
+        browser.tag = selection.tagName ?? ""
+        browser.query = ""
+
+    }
 }
 
+private struct EmbeddedAcademicSearchView: View {
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Label("Academic Search", systemImage: "magnifyingglass")
+                    .font(.headline)
+                Spacer()
+                Button("Back to Library", systemImage: "books.vertical", action: close)
+                    .buttonStyle(.bordered)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            Divider()
+            ResearchBrowserView()
+        }
+    }
+}
+
+private struct LibraryContentColumn: View {
+    let showingAcademicSearch: Bool
+    let books: [Book]
+    let allBooks: [Book]
+    let importer: FileImporter
+    let browser: LibraryBrowserState
+    @Binding var modifiedDates: [UUID: Date]
+    let modifiedDatesKey: String
+
+    var body: some View {
+        if showingAcademicSearch {
+            Color.clear
+                .navigationSplitViewColumnWidth(min: 0, ideal: 0, max: 0)
+                .accessibilityHidden(true)
+        } else {
+            LibraryCenterContent(
+                books: books,
+                allBooks: allBooks,
+                importer: importer,
+                browser: browser,
+                modifiedDates: $modifiedDates,
+                modifiedDatesKey: modifiedDatesKey
+            )
+        }
+    }
+}
+
+private struct LibraryCenterContent: View {
+    @Environment(WatchedFolderManager.self) private var watcher
+    let books: [Book]
+    let allBooks: [Book]
+    let importer: FileImporter
+    let browser: LibraryBrowserState
+    @Binding var modifiedDates: [UUID: Date]
+    let modifiedDatesKey: String
+
+    var body: some View {
+        @Bindable var browser = browser
+        @Bindable var importer = importer
+        BookshelfContent(
+                books: books,
+                libraryIsEmpty: allBooks.isEmpty,
+                isImporting: importer.isImporting,
+                importProgress: importer.importProgress,
+                sort: $browser.sort,
+                ascending: $browser.ascending,
+                modifiedDates: modifiedDates,
+                grid: $browser.grid,
+                selection: $browser.selectedIDs,
+                importBooks: { importer.isPresented = true },
+                removeBooks: { browser.removingIDs = $0 },
+                cleanUpBooks: { browser.cleanUp($0, in: allBooks) }
+            )
+            .safeAreaInset(edge: .top, spacing: 0) {
+                WatchedFolderPendingBar {
+                    browser.cleanupRequest = BookCleanupRequest(
+                        mode: .importing, files: watcher.pendingFiles,
+                        onFinish: { watcher.markHandled($0) }
+                    )
+                }
+            }
+            .frame(minWidth: 350)
+            .navigationSplitViewColumnWidth(min: 350, ideal: 560, max: 1000)
+            .searchable(text: $browser.query, prompt: "Title, author, publication, series, or tag")
+            .task(id: modifiedDatesKey) {
+                guard browser.sort == .dateModified || !browser.grid else { return }
+                modifiedDates = BookSorter.modificationDates(for: allBooks)
+            }
+    }
+}
+
+private enum LibrarySidebarSelection: Hashable {
+    case search
+    case all
+    case recentlyRead
+    case flagged
+    case conflicts
+    case tag(String)
+    case project(String)
+    case category(BookCategory)
+    case genre(FictionGenre)
+    case referenceKind(ReferenceKind)
+    case format(BookFormat)
+    case flag(BookFlag)
+
+    var tagName: String? {
+        guard case let .tag(name) = self else { return nil }
+        return name
+    }
+
+    var projectName: String? {
+        guard case let .project(name) = self else { return nil }
+        return name
+    }
+
+    var category: BookCategory? {
+        if case .genre = self { return .fiction }
+        guard case let .category(value) = self else { return nil }
+        return value
+    }
+
+    var genre: FictionGenre? {
+        guard case let .genre(value) = self else { return nil }
+        return value
+    }
+
+    var referenceKind: ReferenceKind? {
+        guard case let .referenceKind(value) = self else { return nil }
+        return value
+    }
+
+    var format: BookFormat? {
+        guard case let .format(value) = self else { return nil }
+        return value
+    }
+
+    var flag: BookFlag? {
+        guard case let .flag(value) = self else { return nil }
+        return value
+    }
+}
+
+private struct LibrarySidebar: View {
+    @Environment(LibraryManager.self) private var library
+    let books: [Book]
+    let projectNames: [String]
+    @Binding var selection: LibrarySidebarSelection
+    let importProgress: Double
+    let isImporting: Bool
+    let openAcademicSearch: () -> Void
+    let openResearchWorkspace: () -> Void
+    let createCollection: () -> Void
+    let showStorage: () -> Void
+    let importFiles: () -> Void
+    @State private var collectionToRename: String?
+    @State private var collectionToDelete: String?
+    @State private var renamedCollection = ""
+
+    private var tags: [String] {
+        Array(Set(books.flatMap(\.tags))).sorted()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            List(selection: $selection) {
+                Section("DISCOVER") {
+                    Button(action: openAcademicSearch) {
+                        SidebarActionLabel("Academic Search", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(.plain)
+                    Button(action: openResearchWorkspace) {
+                        SidebarActionLabel("Research Workspace", systemImage: "rectangle.3.group")
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Section("PERSONAL LIBRARY") {
+                    Label("My Library", systemImage: "archivebox.fill")
+                        .badge(books.count)
+                        .tag(LibrarySidebarSelection.all)
+                    Label("Recently Read", systemImage: "clock")
+                        .tag(LibrarySidebarSelection.recentlyRead)
+                    Label("Flagged", systemImage: "flag.fill")
+                        .tag(LibrarySidebarSelection.flagged)
+                    if books.contains(where: { $0.conflictOf != nil }) {
+                        Label("Sync Conflicts", systemImage: "arrow.triangle.merge")
+                            .badge(books.filter { $0.conflictOf != nil }.count)
+                            .tag(LibrarySidebarSelection.conflicts)
+                    }
+
+                    DisclosureGroup {
+                        if tags.isEmpty {
+                            Text("No tags yet").foregroundStyle(.secondary)
+                        } else {
+                            ForEach(tags, id: \.self) { tag in
+                                Label(tag, systemImage: "tag")
+                                    .tag(LibrarySidebarSelection.tag(tag))
+                            }
+                        }
+                    } label: {
+                        Label("Tags", systemImage: "tag.fill")
+                    }
+
+                    DisclosureGroup {
+                        ForEach(projectNames, id: \.self) { project in
+                            Label(project, systemImage: "folder.fill")
+                                .badge(books.count { $0.research.projects[project] != nil })
+                                .tag(LibrarySidebarSelection.project(project))
+                                .dropDestination(for: String.self) { identifiers, _ in
+                                    let ids = Set(identifiers.compactMap(UUID.init(uuidString:)))
+                                    guard !ids.isEmpty else { return false }
+                                    library.addToProject(project, ids: ids)
+                                    return true
+                                }
+                                .contextMenu {
+                                    Button("Rename…", systemImage: "pencil") {
+                                        renamedCollection = project
+                                        collectionToRename = project
+                                    }
+                                    Button("Delete Collection", systemImage: "trash", role: .destructive) {
+                                        collectionToDelete = project
+                                    }
+                                }
+                        }
+                        if projectNames.isEmpty {
+                            Text("No collections yet")
+                                .foregroundStyle(.secondary)
+                                .font(.caption)
+                        }
+                        Button(action: createCollection) {
+                            SidebarActionLabel("New Collection…", systemImage: "plus")
+                        }
+                        .buttonStyle(.plain)
+                    } label: {
+                        Label("Collections", systemImage: "folder.fill")
+                    }
+
+                    DisclosureGroup {
+                        ForEach(BookCategory.allCases) { category in
+                            Label(category.rawValue, systemImage: "folder")
+                                .tag(LibrarySidebarSelection.category(category))
+                        }
+                    } label: {
+                        Label("Categories", systemImage: "folder")
+                    }
+
+                    DisclosureGroup {
+                        ForEach(FictionGenre.allCases) { genre in
+                            Label(genre.rawValue, systemImage: "books.vertical")
+                                .tag(LibrarySidebarSelection.genre(genre))
+                        }
+                    } label: {
+                        Label("Fiction Genres", systemImage: "books.vertical")
+                    }
+
+                    DisclosureGroup {
+                        ForEach(ReferenceKind.allCases) { kind in
+                            Label(kind.rawValue, systemImage: "doc.text")
+                                .tag(LibrarySidebarSelection.referenceKind(kind))
+                        }
+                    } label: {
+                        Label("Publication Types", systemImage: "doc.on.doc")
+                    }
+
+                    DisclosureGroup {
+                        ForEach(BookFormat.allCases) { format in
+                            Label(format.rawValue, systemImage: "doc")
+                                .tag(LibrarySidebarSelection.format(format))
+                        }
+                    } label: {
+                        Label("File Formats", systemImage: "doc.zipper")
+                    }
+
+                    DisclosureGroup {
+                        ForEach(BookFlag.allCases) { flag in
+                            Label {
+                                Text(flag.rawValue)
+                            } icon: {
+                                Image(systemName: flag.systemImage)
+                                    .symbolRenderingMode(.monochrome)
+                                    .foregroundStyle(flag.color)
+                            }
+                            .tag(LibrarySidebarSelection.flag(flag))
+                        }
+                    } label: {
+                        Label("Flag Colors", systemImage: "flag")
+                    }
+                }
+
+            }
+            .listStyle(.sidebar)
+
+            Divider()
+            ImportStatusFooter(
+                progress: importProgress,
+                isImporting: isImporting,
+                importFiles: importFiles,
+                showSettings: showStorage
+            )
+        }
+        .navigationTitle("Brantly")
+        .alert("Rename Collection", isPresented: Binding(
+            get: { collectionToRename != nil },
+            set: { if !$0 { collectionToRename = nil } }
+        )) {
+            TextField("Collection name", text: $renamedCollection)
+            Button("Cancel", role: .cancel) { collectionToRename = nil }
+            Button("Rename") {
+                if let old = collectionToRename, library.renameCollection(old, to: renamedCollection) {
+                    selection = .project(renamedCollection.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                collectionToRename = nil
+            }
+            .disabled(renamedCollection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog("Delete this collection?", isPresented: Binding(
+            get: { collectionToDelete != nil },
+            set: { if !$0 { collectionToDelete = nil } }
+        )) {
+            Button("Delete Collection", role: .destructive) {
+                if let name = collectionToDelete {
+                    library.deleteCollection(name)
+                    selection = .all
+                }
+                collectionToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { collectionToDelete = nil }
+        } message: {
+            Text("The collection membership is removed. Library items and files are kept.")
+        }
+    }
+}
+
+private struct SidebarActionLabel: View {
+    let title: LocalizedStringResource
+    let systemImage: String
+
+    init(_ title: LocalizedStringResource, systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    var body: some View {
+        Label(title, systemImage: systemImage)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+}
+
+private struct NewLibraryCollectionView: View {
+    @Environment(LibraryManager.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    let selectedBookID: UUID?
+    @State private var name = ""
+    @State private var kind = CollectionKind.topic
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("New Collection")
+                .font(.title2.bold())
+            TextField("Collection name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(create)
+            Picker("Type", selection: $kind) {
+                ForEach(CollectionKind.allCases) { kind in
+                    Text(kind.rawValue).tag(kind)
+                }
+            }
+            Toggle("Add the selected library item", isOn: includeSelectedBinding)
+                .disabled(selectedBookID == nil)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Create", action: create)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 400)
+    }
+
+    @State private var includeSelected = true
+
+    private var includeSelectedBinding: Binding<Bool> {
+        Binding(get: { includeSelected && selectedBookID != nil }, set: { includeSelected = $0 })
+    }
+
+    private func create() {
+        let ids = includeSelected ? Set([selectedBookID].compactMap { $0 }) : []
+        library.createCollection(name, info: CollectionInfo(kind: kind), adding: ids)
+        if library.errorMessage == nil { dismiss() }
+    }
+}
+
+private struct ImportStatusFooter: View {
+    let progress: Double
+    let isImporting: Bool
+    let importFiles: () -> Void
+    let showSettings: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if isImporting {
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+            }
+            HStack(spacing: 8) {
+                Image(systemName: isImporting ? "arrow.down.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(isImporting ? .blue : .secondary)
+                Text(isImporting ? "IMPORTING" : "IMPORT STATUS")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button("Import files", systemImage: "plus", action: importFiles)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                Button("Library settings", systemImage: "gearshape.fill", action: showSettings)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+}
 
 private struct BookshelfContent: View {
     let books: [Book]
     let libraryIsEmpty: Bool
     let isImporting: Bool
     let importProgress: Double
-    @Binding var sort: String
+    @Binding var sort: BookSortKey
+    @Binding var ascending: Bool
+    var modifiedDates: [UUID: Date] = [:]
     @Binding var grid: Bool
-    @Binding var selectedID: UUID?
+    @Binding var selection: Set<UUID>
     let importBooks: () -> Void
+    var removeBooks: (Set<UUID>) -> Void = { _ in }
+    var cleanUpBooks: (Set<UUID>) -> Void = { _ in }
+    /// Where a ⇧-click range starts in the grid.
+    @State private var anchorID: UUID?
+
+    /// Table headers and the Sort By menu share one sort state.
+    private var sortOrder: Binding<[BookColumnComparator]> {
+        Binding(
+            get: { [BookColumnComparator(sort, order: ascending ? .forward : .reverse)] },
+            set: { newValue in
+                guard let first = newValue.first else { return }
+                if first.key != sort {
+                    // A new column starts in its natural direction, as in Finder.
+                    sort = first.key
+                    ascending = first.key.defaultAscending
+                } else {
+                    ascending = first.order == .forward
+                }
+            })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            BookshelfHeader(count: books.count, sort: $sort, grid: $grid)
+            BookshelfHeader(count: books.count, sort: $sort, ascending: $ascending, grid: $grid)
                 .padding(.horizontal, 16)
             if isImporting {
                 ProgressView("Importing books…", value: importProgress)
@@ -231,12 +912,16 @@ private struct BookshelfContent: View {
                         spacing: 20
                     ) {
                         ForEach(books) { book in
-                            Button { selectedID = book.id } label: {
-                                BookCard(book: book, selected: selectedID == book.id)
+                            Button { click(book) } label: {
+                                BookCard(book: book, selected: selection.contains(book.id))
                             }
                             .buttonStyle(.plain)
+                            .draggable(book.id.uuidString)
                             .help("\(book.title) — \(book.author)")
-                            .accessibilityAddTraits(selectedID == book.id ? .isSelected : [])
+                            .accessibilityAddTraits(selection.contains(book.id) ? .isSelected : [])
+                            .contextMenu {
+                                selectionMenu(selection.contains(book.id) ? selection : [book.id])
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -244,30 +929,80 @@ private struct BookshelfContent: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(books, selection: $selectedID) { book in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(book.title).font(.headline).lineLimit(2)
-                            Text(book.author).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(book.format.rawValue).font(.caption).fixedSize()
+                Table(books, selection: $selection, sortOrder: sortOrder) {
+                    TableColumn("Name", sortUsing: BookColumnComparator(.name)) { book in
+                        Text(book.title).lineLimit(2).help(book.title)
                     }
-                    .padding(.vertical, 6)
-                    .tag(book.id)
+                    .width(min: 160, ideal: 260)
+                    TableColumn("Author", sortUsing: BookColumnComparator(.author)) { Text($0.author).lineLimit(1) }
+                        .width(min: 90, ideal: 150)
+                    TableColumn("Publication", sortUsing: BookColumnComparator(.publication)) { Text($0.research.container).lineLimit(1) }
+                        .width(min: 80, ideal: 150)
+                    TableColumn("Type", sortUsing: BookColumnComparator(.type)) { Text($0.research.kind.rawValue) }
+                        .width(min: 60, ideal: 100)
+                    TableColumn("Published", sortUsing: BookColumnComparator(.publicationDate)) { Text($0.publicationDateText ?? "") }
+                        .width(min: 60, ideal: 80)
+                    TableColumn("Date Added", sortUsing: BookColumnComparator(.dateAdded)) { book in
+                        Text(book.addedDate.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    .width(min: 90, ideal: 175)
+                    TableColumn("Date Modified", sortUsing: BookColumnComparator(.dateModified)) { book in
+                        Text(modifiedDates[book.id]?.formatted(date: .abbreviated, time: .shortened) ?? "—")
+                    }
+                    .width(min: 90, ideal: 175)
+                    TableColumn("Last Read", sortUsing: BookColumnComparator(.lastRead)) { book in
+                        Text(book.lastOpenDate?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
+                            .foregroundStyle(book.lastOpenDate == nil ? .secondary : .primary)
+                    }
+                    .width(min: 80, ideal: 175)
+                    TableColumn("Size", sortUsing: BookColumnComparator(.size)) { book in
+                        Text(ByteCountFormatter.string(fromByteCount: book.fileSize, countStyle: .file)).monospacedDigit()
+                    }
+                    .width(min: 60, ideal: 80)
+                    TableColumn("Kind", sortUsing: BookColumnComparator(.kind)) { Text($0.kindLabel) }
+                        .width(min: 44, ideal: 60)
                 }
-                .listStyle(.inset)
+                .contextMenu(forSelectionType: UUID.self) { ids in
+                    if !ids.isEmpty { selectionMenu(ids) }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onDeleteCommand { if !selection.isEmpty { removeBooks(selection) } }
+    }
+
+    /// Plain click selects one book; ⌘-click toggles; ⇧-click extends from the last clicked book.
+    private func click(_ book: Book) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            if selection.contains(book.id) { selection.remove(book.id) } else { selection.insert(book.id) }
+            anchorID = book.id
+        } else if flags.contains(.shift), let anchorID,
+                  let start = books.firstIndex(where: { $0.id == anchorID }),
+                  let end = books.firstIndex(where: { $0.id == book.id }) {
+            selection = Set(books[min(start, end)...max(start, end)].map(\.id))
+        } else {
+            selection = [book.id]
+            anchorID = book.id
+        }
+    }
+
+    @ViewBuilder
+    private func selectionMenu(_ ids: Set<UUID>) -> some View {
+        Button(ids.count == 1 ? "Clean Up Metadata by ISBN…" : "Clean Up Metadata by ISBN for \(ids.count) Books…",
+               systemImage: "wand.and.stars") { cleanUpBooks(ids) }
+        Divider()
+        Button(ids.count == 1 ? "Remove from Library…" : "Remove \(ids.count) Items from Library…",
+               systemImage: "trash", role: .destructive) { removeBooks(ids) }
     }
 }
 
 private struct BookshelfHeader: View {
     let count: Int
-    @Binding var sort: String
+    @Binding var sort: BookSortKey
+    @Binding var ascending: Bool
     @Binding var grid: Bool
 
     var body: some View {
@@ -297,14 +1032,31 @@ private struct BookshelfHeader: View {
 
     private var controls: some View {
         HStack(spacing: 12) {
-            Picker("Sort books", selection: $sort) {
-                Text("Recently added").tag("Recently added")
-                Text("Title").tag("Title")
-                Text("Author").tag("Author")
-                Text("Rating").tag("Rating")
+            // Finder's View ▸ Sort By menu: field groups, then direction.
+            Menu {
+                ForEach(BookSortKey.menuGroups, id: \.self) { group in
+                    Section {
+                        ForEach(group) { key in
+                            Toggle(key.rawValue, isOn: Binding(
+                                get: { sort == key },
+                                set: { if $0 { sort = key; ascending = key.defaultAscending } }))
+                        }
+                    }
+                }
+                Section {
+                    Picker("Order", selection: $ascending) {
+                        Text("Ascending").tag(true)
+                        Text("Descending").tag(false)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+            } label: {
+                Label("Sort By: \(sort.rawValue)", systemImage: ascending ? "arrow.up" : "arrow.down")
+                    .labelStyle(.titleAndIcon)
             }
-            .labelsHidden()
-            .frame(width: 145)
+            .fixedSize()
+            .help("Sort by \(sort.rawValue.lowercased()), \(ascending ? "ascending" : "descending")")
             Button { grid.toggle() } label: {
                 Label(grid ? "Show list" : "Show grid", systemImage: grid ? "list.bullet" : "square.grid.2x2")
             }
@@ -325,6 +1077,7 @@ private struct BookCard: View {
         case .nonFiction: .indigo
         case .academic: .brown
         case .reference: .purple
+        case .uncategorized: .gray
         }
     }
 
@@ -338,7 +1091,7 @@ private struct BookCard: View {
                         HStack {
                             Image(systemName: "book.closed")
                             Spacer()
-                            Text(book.format.rawValue).font(.caption2).bold()
+                            Text(book.kindLabel).font(.caption2).bold()
                         }
                         Spacer(minLength: 8)
                         Text(book.title).font(.system(.headline, design: .serif)).bold().lineLimit(4)
@@ -355,17 +1108,35 @@ private struct BookCard: View {
                     if let coverImage {
                         Image(nsImage: coverImage)
                             .resizable()
-                            .scaledToFit()
+                            .scaledToFill()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(.background)
+                            .clipped()
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-            Text(book.title).font(.headline).lineLimit(2, reservesSpace: true)
+            HStack {
+                Text(book.title).font(.headline).lineLimit(2, reservesSpace: true)
+                Spacer(minLength: 4)
+                if let flag = book.flag {
+                    Image(systemName: flag.systemImage)
+                        .foregroundStyle(flag.color)
+                        .accessibilityLabel("\(flag.rawValue) flag")
+                }
+            }
             Text(book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if let rating = book.rating, rating > 0 {
+                HStack(spacing: 2) {
+                    ForEach(1...5, id: \.self) { value in
+                        Image(systemName: value <= rating ? "star.fill" : "star")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.yellow)
+                .accessibilityLabel("Rated \(rating) out of 5")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .padding(6)
+        .padding(10)
         .background(selected ? Color.teal.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
         .task(id: book.coverData) { coverImage = book.coverData.flatMap(NSImage.init(data:)) }
@@ -379,10 +1150,20 @@ struct EditMetadataView: View {
     @State private var draft: Book
     @State private var isLoadingMetadata = false
     @State private var metadataMessage: String?
+    let compact: Bool
+    let close: (() -> Void)?
+    /// The category and genre the save compares against; a fresh automatic suggestion replaces the originals
+    /// so accepting it does not count as a manual choice.
+    @State private var baselineCategory: BookCategory
+    @State private var baselineGenre: FictionGenre?
 
-    init(book: Book) {
+    init(book: Book, compact: Bool = false, close: (() -> Void)? = nil) {
         _draft = State(initialValue: book)
         _tags = State(initialValue: book.tags.joined(separator: ", "))
+        self.compact = compact
+        self.close = close
+        _baselineCategory = State(initialValue: book.category)
+        _baselineGenre = State(initialValue: book.genre)
     }
 
     var body: some View {
@@ -391,6 +1172,7 @@ struct EditMetadataView: View {
                 Section("Find metadata") {
                     HStack {
                         Button("Scan file + ISBN lookup") { loadMetadata(online: false) }
+                            .disabled(!draft.hasFile)
                         Button("Look up ISBN") { loadMetadata(online: true) }
                             .disabled(BookMetadataService.normalizedISBN(draft.isbn ?? "") == nil)
                         if isLoadingMetadata { ProgressView().controlSize(.small) }
@@ -400,45 +1182,131 @@ struct EditMetadataView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if let metadataMessage { Text(metadataMessage).font(.callout) }
                 }
-                TextField("Title", text: $draft.title)
+                Section("Work") {
+                    TextField("Title", text: $draft.title)
+                }
                 Section(draft.research.kind == .report ? "Authors or issuing organization" : "Authors") {
                     ContributorListEditor(names: $draft.author, role: "author")
                 }
                 ResearchMetadataFields(draft: $draft)
-                Picker("Category", selection: $draft.category) {
-                    ForEach(BookCategory.allCases) { Text($0.rawValue).tag($0) }
+                Section("Library organization") {
+                    Picker("Category", selection: $draft.category) {
+                        ForEach(BookCategory.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    if draft.category == .fiction {
+                        Picker("Fiction genre", selection: $draft.genre) {
+                            Text("Not assigned").tag(nil as FictionGenre?)
+                            ForEach(FictionGenre.allCases) { Text($0.rawValue).tag(Optional($0)) }
+                        }
+                    }
+                    if draft.categoryIsUserAssigned || draft.genreIsUserAssigned || draft.category == .uncategorized {
+                        Button("Suggest Category Automatically") { suggestCategory() }
+                            .help("Choose the category from this record’s subjects, publisher, and identifiers, and keep it updated by future lookups")
+                    }
+                    TextField("Keywords or tags, separated by commas", text: $tags)
+                    LabeledContent("Rating") {
+                        StarRatingControl(rating: Binding(get: { draft.rating ?? 0 }, set: { draft.rating = $0 }))
+                    }
+                    LabeledContent("Flag") { BookFlagPicker(flag: $draft.flag) }
                 }
-                TextField("Tags, separated by commas", text: $tags)
-                Stepper("Rating: \(draft.rating ?? 0) / 5", value: Binding(get: { draft.rating ?? 0 }, set: { draft.rating = $0 }), in: 0...5)
-                TextField("Series", text: Binding(get: { draft.series ?? "" }, set: { draft.series = $0 }))
-                TextField("ISBN", text: Binding(get: { draft.isbn ?? "" }, set: { draft.isbn = $0 }))
-                TextField("Publication place", text: Binding(get: { draft.publicationPlace ?? "" }, set: { draft.publicationPlace = $0 }))
-                TextField("Copyright year", text: Binding(get: { draft.copyrightYear ?? "" }, set: { draft.copyrightYear = $0 }))
-                TextField("Publisher", text: Binding(get: { draft.publisher ?? "" }, set: { draft.publisher = $0 }))
-                TextField("Publication date (for example, 2024 or 2024-06-15)", text: Binding(get: { draft.publicationDateText ?? "" }, set: { draft.publicationDateText = $0 }))
-                if let data = draft.coverData, let image = NSImage(data: data) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(height: 120)
-                        .accessibilityLabel("Extracted cover preview")
+                Section("Publication details") {
+                    TextField("Series", text: Binding(get: { draft.series ?? "" }, set: { draft.series = $0 }))
+                    TextField("ISBN", text: Binding(get: { draft.isbn ?? "" }, set: { draft.isbn = $0 }))
+                    TextField("Publication place", text: Binding(get: { draft.publicationPlace ?? "" }, set: { draft.publicationPlace = $0 }))
+                    TextField("Copyright year", text: Binding(get: { draft.copyrightYear ?? "" }, set: { draft.copyrightYear = $0 }))
+                    TextField("Publisher", text: Binding(get: { draft.publisher ?? "" }, set: { draft.publisher = $0 }))
+                    LabeledContent("Publication date") {
+                        TextField("YYYY or YYYY-MM-DD", text: Binding(
+                            get: { draft.publicationDateText ?? "" },
+                            set: { draft.publicationDateText = $0 }
+                        ))
+                    }
                 }
-                TextField("Description", text: Binding(get: { draft.description ?? "" }, set: { draft.description = $0 }), axis: .vertical)
+                Section("Summary and cover") {
+                    if let data = draft.coverData, let image = NSImage(data: data) {
+                        Image(nsImage: image).resizable().scaledToFit().frame(height: 120)
+                            .accessibilityLabel("Extracted cover preview")
+                    }
+                    TextField("Description or abstract", text: Binding(
+                        get: { draft.description ?? "" },
+                        set: { draft.description = $0 }
+                    ), axis: .vertical)
+                    .lineLimit(3...8)
+                }
             }
             .formStyle(.grouped)
+            .textFieldStyle(.roundedBorder)
+            .padding(.horizontal, 12)
             .disabled(isLoadingMetadata)
             .navigationTitle("Edit metadata")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        draft.tags = Array(Set(tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
-                        library.updateBook(draft)
-                        if library.errorMessage == nil { dismiss() }
+                if !compact {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { finish() }
                     }
-                    .disabled(isLoadingMetadata || draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save", action: save)
+                            .disabled(!canSave)
+                    }
                 }
             }
         }
-        .frame(width: 560, height: 660)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if compact {
+                HStack {
+                    Button("Cancel") { finish() }
+                    Spacer()
+                    Button("Save", action: save)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canSave)
+                }
+                .padding(12)
+                .background(.bar)
+                .overlay(alignment: .bottom) { Divider() }
+            }
+        }
+        .frame(minWidth: compact ? 360 : 700, idealWidth: compact ? 400 : 700,
+               minHeight: compact ? 500 : 760, idealHeight: 760)
     }
+
+    private var canSave: Bool {
+        !isLoadingMetadata && !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func save() {
+        draft.tags = Array(Set(tags.split(separator: ",").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty })).sorted()
+        if draft.category != baselineCategory { draft.categoryIsUserAssigned = true }
+        if draft.genre != baselineGenre { draft.genreIsUserAssigned = true }
+        // Genres describe fiction only.
+        if draft.category != .fiction {
+            draft.genre = nil
+            draft.genreIsUserAssigned = false
+        }
+        library.updateBook(draft)
+        if library.errorMessage == nil { finish() }
+    }
+
+    private func finish() {
+        if let close { close() } else { dismiss() }
+    }
+
+    /// Returns the category and genre to automatic suggestions, using the current draft's metadata.
+    private func suggestCategory() {
+        var record = draft
+        record.tags = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        record.categoryIsUserAssigned = false
+        record.genreIsUserAssigned = false
+        record = BookCategorySuggester.applySuggestions(to: record)
+        draft.category = record.category
+        draft.genre = record.genre
+        draft.categoryIsUserAssigned = false
+        draft.genreIsUserAssigned = false
+        baselineCategory = record.category
+        baselineGenre = record.genre
+    }
+
     private func loadMetadata(online: Bool) {
         isLoadingMetadata = true
         metadataMessage = nil
@@ -468,9 +1336,11 @@ struct EditMetadataView: View {
 }
 
 private struct BookshelfLayoutPreview: View {
-    @State private var sort = "Recently added"
-    @State private var grid = true
-    @State private var selection: UUID?
+    @State private var sort = BookSortKey.dateAdded
+    @State private var ascending = false
+    @State private var grid: Bool
+    @State private var selection: Set<UUID> = []
+    init(grid: Bool = true) { _grid = State(initialValue: grid) }
     private let books = [
         Book(title: "The Long Way to a Small, Angry Planet", author: "Becky Chambers", format: .epub, filePath: "", fileSize: 0, addedDate: .now),
         Book(title: "Dune", author: "Frank Herbert", format: .azw3, filePath: "", fileSize: 0, addedDate: .now),
@@ -479,7 +1349,7 @@ private struct BookshelfLayoutPreview: View {
 
     var body: some View {
         BookshelfContent(books: books, libraryIsEmpty: false, isImporting: false, importProgress: 0,
-                         sort: $sort, grid: $grid, selectedID: $selection, importBooks: {})
+                         sort: $sort, ascending: $ascending, grid: $grid, selection: $selection, importBooks: {})
     }
 }
 
@@ -489,6 +1359,10 @@ private struct BookshelfLayoutPreview: View {
 
 #Preview("Wide bookshelf") {
     BookshelfLayoutPreview().frame(width: 760, height: 650)
+}
+
+#Preview("Bookshelf list") {
+    BookshelfLayoutPreview(grid: false).frame(width: 1100, height: 400)
 }
 
 #Preview("Metadata editor") {

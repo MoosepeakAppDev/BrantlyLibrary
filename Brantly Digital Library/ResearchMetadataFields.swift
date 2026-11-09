@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ResearchMetadataFields: View {
+    @Environment(LibraryManager.self) private var library
     @Binding var draft: Book
     @State private var loading = false
     @State private var message: String?
@@ -20,7 +21,7 @@ struct ResearchMetadataFields: View {
                         message = "DOI found. Review it before looking up metadata."
                     } else { message = "No DOI found in the first two pages." }
                 }
-                .disabled(draft.format != .pdf)
+                .disabled(draft.format != .pdf || !draft.hasFile)
                 Button("Look up DOI") {
                     loading = true
                     let snapshot = draft
@@ -60,11 +61,41 @@ struct ResearchMetadataFields: View {
                 TextField("Issuing institution", text: $draft.research.institution)
                 TextField("Report number", text: $draft.research.reportNumber)
                 TextField("Report series", text: $draft.research.container)
+            case .conference:
+                TextField("Proceedings title", text: $draft.research.container)
+                TextField("Pages", text: $draft.research.pages)
+            case .preprint:
+                TextField("Repository (e.g. arXiv, SSRN, bioRxiv)", text: $draft.research.container)
+            case .webpage:
+                TextField("Website name", text: $draft.research.container)
+            case .newspaper, .magazine:
+                TextField(kind.containerLabel, text: $draft.research.container)
+                if kind == .magazine {
+                    TextField("Volume", text: $draft.research.volume)
+                    TextField("Issue", text: $draft.research.issue)
+                }
+                TextField("Pages", text: $draft.research.pages)
             }
             TextField("URL", text: $draft.research.url)
+            TextField("Accessed (for online sources, e.g. 2026-11-05)", text: $draft.research.accessed)
+            HStack {
+                TextField("PubMed ID", text: $draft.research.pmid)
+                TextField("arXiv ID", text: $draft.research.arxivID)
+            }
+            HStack {
+                TextField("Citation key (BibTeX)", text: $draft.research.citationKey)
+                Button("Generate") {
+                    let taken = Set(library.books.filter { $0.id != draft.id }.map(\.research.citationKey))
+                    draft.research.citationKey = CitationKeys.unique(CitationKeys.suggested(for: draft), taken: taken)
+                }
+            }
+            if !draft.research.citationKey.isEmpty,
+               library.books.contains(where: { $0.id != draft.id && $0.research.citationKey == draft.research.citationKey }) {
+                Text("Another source already uses this key.").font(.caption).foregroundStyle(.orange)
+            }
         }
-        if kind == .book || kind == .chapter {
-            Section(kind == .chapter ? "Editors of the book" : "Editors") {
+        if [.book, .chapter, .conference].contains(kind) {
+            Section(kind == .book ? "Editors" : "Editors of the volume") {
                 ContributorListEditor(names: $draft.research.editors, role: "editor")
             }
         }
@@ -79,25 +110,12 @@ struct ContributorListEditor: View {
 
     var body: some View {
         ForEach($rows) { $person in
-            HStack {
-                TextField(person.isOrganization ? "Organization or family name" : "Family name", text: $person.family)
-                TextField("Given names", text: $person.given)
-                if person.isOrganization, person.family.contains(" ") {
-                    // Older entries were often typed "Given Family"; offer a one-click fix.
-                    Button("Split name") {
-                        var words = person.family.split(separator: " ").map(String.init)
-                        let family = words.removeLast()
-                        person.given = words.joined(separator: " ")
-                        person.family = family
-                    }
-                    .help("Use the last word as the family name")
-                }
-                Button { rows.removeAll { $0.id == person.id } } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove \(role)")
+            ContributorRow(person: $person, role: role) {
+                rows.removeAll { $0.id == person.id }
             }
         }
-        Button("Add \(role)", systemImage: "plus") { rows.append(PersonName()) }
+        Button("Add \(role.capitalized)", systemImage: "plus") { rows.append(PersonName()) }
+            .buttonStyle(.bordered)
         Text("Leave given names empty for an organization. Order is kept in citations.")
             .font(.caption).foregroundStyle(.secondary)
             .onAppear { rows = PersonName.parse(names) }
@@ -110,4 +128,60 @@ struct ContributorListEditor: View {
                 if formatted != names { names = formatted }
             }
     }
+}
+
+private struct ContributorRow: View {
+    @Binding var person: PersonName
+    let role: String
+    let remove: () -> Void
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Family name")
+                        .font(.caption.weight(.medium))
+                    TextField("Family name or organization", text: $person.family)
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                    if person.family.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("Required")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Given names")
+                        .font(.caption.weight(.medium))
+                    TextField("Given names", text: $person.given)
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                    Text("Leave empty when this contributor is an organization.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 12) {
+                    if person.isOrganization, person.family.contains(" ") {
+                        Button("Treat as personal name") {
+                            var words = person.family.split(separator: " ").map(String.init)
+                            person.family = words.removeLast()
+                            person.given = words.joined(separator: " ")
+                        }
+                        .buttonStyle(.link)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Remove", systemImage: "trash", role: .destructive, action: remove)
+                        .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 4)
+        } label: {
+            Label(person.isOrganization ? "Organization" : "Person", systemImage: person.isOrganization ? "building.2" : "person")
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(role.capitalized) details")
+    }
+
 }

@@ -15,6 +15,7 @@ final class ReaderWorkspace {
     var placement: ReaderPlacement = .side
     private(set) var dockedBook: Book?
     private(set) var dockedSession: PDFReaderSession?
+    private(set) var focusedBookID: UUID?
     private var sessions: [UUID: PDFReaderSession] = [:]
     private var windows: [UUID: NSWindowController] = [:]
 
@@ -36,8 +37,13 @@ final class ReaderWorkspace {
     }
 
     func closeDock() {
+        focusedBookID = nil
         dockedBook = nil
         dockedSession = nil
+    }
+
+    func toggleFocus(_ book: Book) {
+        focusedBookID = focusedBookID == book.id ? nil : book.id
     }
 
     func detach(_ book: Book) {
@@ -64,7 +70,9 @@ final class ReaderWorkspace {
             dockSide: { [weak self] in self?.dock(book, at: .side) },
             dockBelow: { [weak self] in self?.dock(book, at: .below) },
             detach: nil,
-            fullScreen: { [weak window] in window?.toggleFullScreen(nil) }
+            fullScreen: { [weak window] in window?.toggleFullScreen(nil) },
+            isFocused: false,
+            toggleFocus: { [weak window] in window?.toggleFullScreen(nil) }
         ))
         let controller = NSWindowController(window: window)
         windows[book.id] = controller
@@ -99,10 +107,16 @@ final class ReaderWorkspace {
 
 struct LibraryWorkspaceView: View {
     @Environment(ReaderWorkspace.self) private var readers
+    @Environment(LibraryManager.self) private var library
 
     var body: some View {
         Group {
-            if readers.dockedBook != nil, readers.placement == .below {
+            if !library.isAvailable {
+                // There is always a way forward when the saved library folder is gone.
+                LibraryRecoveryView()
+            } else if readers.focusedBookID != nil {
+                DockedReaderPanel()
+            } else if readers.dockedBook != nil, readers.placement == .below {
                 VSplitView {
                     LibraryView().frame(minHeight: 260)
                     DockedReaderPanel().frame(minHeight: 240)
@@ -124,7 +138,9 @@ struct DockedReaderPanel: View {
             ReaderView(book: book, session: session, close: { readers.closeDock() },
                        dockSide: { readers.dock(book, at: .side) },
                        dockBelow: { readers.dock(book, at: .below) },
-                       detach: { readers.detach(book) }, fullScreen: nil)
+                       detach: { readers.detach(book) }, fullScreen: nil,
+                       isFocused: readers.focusedBookID == book.id,
+                       toggleFocus: { readers.toggleFocus(book) })
                 .id(book.id)
         }
     }

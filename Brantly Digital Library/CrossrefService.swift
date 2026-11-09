@@ -2,7 +2,7 @@ import Foundation
 import PDFKit
 
 enum CrossrefService {
-    static func normalizedDOI(_ value: String) -> String? {
+    nonisolated static func normalizedDOI(_ value: String) -> String? {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "https://doi.org/", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "http://dx.doi.org/", with: "", options: .caseInsensitive)
@@ -32,12 +32,15 @@ enum CrossrefService {
         guard let response = response as? HTTPURLResponse, response.statusCode == 200 else { throw LookupError.unavailable }
         let work = try JSONDecoder().decode(Envelope.self, from: data).message
         var result = book
+        result.research.metadataSource = "Crossref"
         result.research.doi = work.DOI ?? doi
         switch work.type {
         case "journal-article": result.research.kind = .article
         case "book-chapter": result.research.kind = .chapter
         case "dissertation": result.research.kind = .thesis
-        case "report": result.research.kind = .report
+        case "report", "report-component", "standard": result.research.kind = .report
+        case "proceedings-article": result.research.kind = .conference
+        case "posted-content": result.research.kind = .preprint
         case "book", "monograph", "edited-book": result.research.kind = .book
         default: break
         }
@@ -55,6 +58,15 @@ enum CrossrefService {
         if result.publisher?.isEmpty ?? true { result.publisher = work.publisher }
         if result.isbn?.isEmpty ?? true { result.isbn = work.ISBN?.first }
         if result.research.issn.isEmpty { result.research.issn = work.ISSN?.first ?? "" }
+        if result.description?.isEmpty ?? true, let abstract = work.abstract {
+            // Crossref abstracts are JATS XML; keep the text.
+            result.description = abstract.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if result.research.container.isEmpty, result.research.kind == .preprint {
+            result.research.container = work.publisher ?? ""
+        }
         if result.research.url.isEmpty { result.research.url = work.URL ?? "" }
         if result.research.institution.isEmpty, [.thesis, .report].contains(result.research.kind) {
             // Decoded separately so an unexpected shape never fails the whole lookup.
@@ -62,7 +74,8 @@ enum CrossrefService {
             result.research.institution = extra?.message.institution?.first?.name ?? ""
         }
         if result.publicationDateText?.isEmpty ?? true, let parts = work.published?.dateParts.first {
-            result.publicationDateText = parts.map(String.init).joined(separator: "-")
+            // Zero-pad month and day so dates sort and parse consistently: 2015-05-27.
+            result.publicationDateText = parts.enumerated().map { $0 == 0 ? String($1) : String(format: "%02d", $1) }.joined(separator: "-")
         }
         return result
     }
@@ -107,9 +120,10 @@ enum CrossrefService {
         var ISBN: [String]?
         var ISSN: [String]?
         var URL: String?
+        var abstract: String?
         var published: Published?
         enum CodingKeys: String, CodingKey {
-            case DOI, type, title, author, editor, volume, issue, page, publisher, ISBN, ISSN, URL, published
+            case DOI, type, title, author, editor, volume, issue, page, publisher, ISBN, ISSN, URL, abstract, published
             case containerTitle = "container-title"
         }
     }

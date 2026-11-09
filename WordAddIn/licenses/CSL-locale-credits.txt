@@ -1,0 +1,1003 @@
+These locales are taken from https://github.com/citation-style-language/locales
+The licenses of the individual locales are licenses as follows: 
+
+lij-IT
+<info>
+	<translator>
+		<name>Jean Maillard</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+lv-LV
+<info>
+	<translator>
+		<name>Andris Lupgins</name>
+	</translator>
+	<translator>
+		<name>Kristiāns Francis Cagulis</name>
+	</translator>
+	<translator>
+		<name>Andrew Dunning</name>
+		<uri>https://orcid.org/0000-0003-0464-5036</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+km-KH
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+pa-PK
+<info>
+	<translator>
+		<name>عثمان</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+pl-PL
+<info>
+	<translator>
+		<name>pAo</name>
+	</translator>
+	<translator>
+		<name>Michal</name>
+	</translator>
+	<translator>
+		<name>Pendzoncymisio</name>
+	</translator>
+	<translator>
+		<name>Natalia L</name>
+	</translator>
+	<translator>
+		<name>Kacper Kłosowski</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+hu-HU
+<info>
+	<translator>
+		<name>Miklos Vajna</name>
+	</translator>
+	<translator>
+		<name>Simon Farády</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-03-29T11:35:00+00:00</updated>
+</info>
+
+---
+
+mn-MN
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+es-ES
+<info>
+	<translator>
+		<name>javimat</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+nb-NO
+<info>
+	<translator>
+		<name>Guttorm Flatabø</name>
+	</translator>
+	<translator>
+		<name>Stian Øby Johansen</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-02-04T00:00:00+00:00</updated>
+</info>
+
+---
+
+es-CL
+<info>
+	<translator>
+		<name>Scott Sadowsky</name>
+		<uri>http://sadowsky.cl/</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+zh-CN
+<info>
+	<translator>
+		<name>rongls</name>
+	</translator>
+	<translator>
+		<name>sati-bodhi</name>
+	</translator>
+	<translator>
+		<name>Heromyth</name>
+	</translator>
+	<translator>
+		<name>Zeping Lee</name>
+	</translator>
+	<translator>
+		<name>韩小土</name>
+	</translator>
+	<translator>
+		<name>韩敏义</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T11:24:00+08:00</updated>
+</info>
+
+---
+
+da-DK
+<info>
+	<translator>
+		<name>Niels Erik Wille</name>
+	</translator>
+	<translator>
+		<name>Jonas Nyrup</name>
+	</translator>
+	<translator>
+		<name>hafnius</name>
+	</translator>
+	<translator>
+		<name>mufalab</name>
+		<email>mufa@kb.dk</email>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-04-29T00:00:00+00:00</updated>
+</info>
+
+---
+
+bal-PK
+<info>
+	<translator>
+		<name>عثمان</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-18T05:53:07+00:00</updated>
+</info>
+
+---
+
+hr-HR
+<info>
+	<translator>
+		<name>tvrbanec</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+et-EE
+<info>
+	<translator>
+		<name>Andrew Dunning</name>
+		<uri>https://orcid.org/0000-0003-0464-5036</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-04-29T00:00:00+00:00</updated>
+</info>
+
+---
+
+fr-CA
+<info>
+	<translator>
+		<name>Grégoire Colly</name>
+	</translator>
+	<translator>
+		<name>Collectif Zotero francophone</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-18T05:52:36+00:00</updated>
+</info>
+
+---
+
+bg-BG
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+	<translator>
+		<name>Valeriya Simeonova</name>
+		<email>simeonova@fmi.uni-sofia.bg</email>
+		<uri>http://www.mendeley.com/profiles/valeriya-simeonova/</uri>
+	</translator>
+</info>
+
+---
+
+ro-RO
+<info>
+	<translator>
+		<name>Nicolae Turcan</name>
+		<email>nturcan@gmail.com</email>
+	</translator>
+	<translator>
+		<name>Alin Andrei Bălașa</name>
+		<email>alin.andrei.balasa@blsalin.dev</email>
+	</translator>
+	<translator>
+		<name>Dorin Jorea</name>
+		<email>dorin.jorea@gmail.com</email>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+ar
+<info>
+	<translator>
+		<name>Mazen Amria</name>
+		<email>t.mazenamria@gmail.com</email>
+	</translator>
+	<translator>
+		<name>abdealikhurrum</name>
+	</translator>
+	<translator>
+		<name>Dr. Ayman Saleh</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-03-09T22:17:05+01:00</updated>
+</info>
+
+---
+
+eu
+<info>
+	<translator>
+		<name>Amaraun</name>
+	</translator>
+	<translator>
+		<name>Miren BZ</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+he-IL
+<info>
+	<translator>
+		<name>roypeled1</name>
+	</translator>
+	<translator>
+		<name>dinkame</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+hi-IN
+<info>
+	<translator>
+		<name>Neha Srivastava</name>
+		<email>neha-srivastava@outlook.com</email>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+cs-CZ
+<info>
+	<translator>
+		<name>nosaal</name>
+	</translator>
+	<translator>
+		<name>Andrew Dunning</name>
+		<uri>https://orcid.org/0000-0003-0464-5036</uri>
+	</translator>
+	<translator>
+		<name>libora</name>
+	</translator>
+	<translator>
+		<name>Michal Hoftich</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-02-04T00:00:00+00:00</updated>
+</info>
+
+---
+
+nn-NO
+<info>
+	<translator>
+		<name>Guttorm Flatabø</name>
+	</translator>
+	<translator>
+		<name>Stian Øby Johansen</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-02-04T00:00:00+00:00</updated>
+</info>
+
+---
+
+de-DE
+<info>
+	<translator>
+		<name>Till A. Heilmann</name>
+	</translator>
+	<translator>
+		<name>Ulrich</name>
+	</translator>
+	<translator>
+		<name>Rintze M. Zelle</name>
+	</translator>
+	<translator>
+		<name>Sebastian Karcher</name>
+	</translator>
+	<translator>
+		<name>jakov</name>
+	</translator>
+	<translator>
+		<name>Patrick O'Brien</name>
+	</translator>
+	<translator>
+		<name>Nicolas Chachereau</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+fi-FI
+<info>
+	<translator>
+		<name>Janne Huovari</name>
+	</translator>
+	<translator>
+		<name>snissine</name>
+	</translator>
+	<translator>
+		<name>villelahtinen</name>
+	</translator>
+	<translator>
+		<name>Juhana Venäläinen</name>
+	</translator>
+	<translator>
+		<name>Tuomas Hietala</name>
+	</translator>
+	<translator>
+		<name>Luukas Pörtfors</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:01+00:00</updated>
+</info>
+
+---
+
+de-CH
+<info>
+	<translator>
+		<name>Till A. Heilmann</name>
+	</translator>
+	<translator>
+		<name>Sylvester Keil</name>
+	</translator>
+	<translator>
+		<name>jakov</name>
+	</translator>
+	<translator>
+		<name>Sebastian Karcher</name>
+	</translator>
+	<translator>
+		<name>Patrick O'Brien</name>
+	</translator>
+	<translator>
+		<name>Nicolas Chachereau</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+tr-TR
+<info>
+	<translator>
+		<name>ekizyener</name>
+	</translator>
+	<translator>
+		<name>Binici</name>
+	</translator>
+	<translator>
+		<name>cengiza</name>
+	</translator>
+	<translator>
+		<name>Muhammet Tarakçı</name>
+		<email>muhammettarakci@gmail.com</email>
+	</translator>
+	<translator>
+		<name>A. Harun Korkmaz</name>
+		<email>korkmazaharun@gmail.com</email>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+sl-SI
+<info>
+	<translator>
+		<name>Kristof Ostir</name>
+	</translator>
+	<translator>
+		<name>ratek1</name>
+	</translator>
+	<translator>
+		<name>Uroš Mikanovič</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+sr-Cyrl-RS
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+gl-ES
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+	<translator>
+		<name>Manuel Magán</name>
+	</translator>
+	<translator>
+		<name>David Cotelo Varela</name>
+	</translator>
+	<translator>
+		<name>Andrea Real</name>
+	</translator>
+</info>
+
+---
+
+cy-GB
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+ru-RU
+<info>
+	<translator>
+		<name>Alexei Kouprianov</name>
+		<email>alexei.kouprianov@gmail.com</email>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+en-US
+<info>
+	<translator>
+		<name>Andrew Dunning</name>
+		<uri>https://orcid.org/0000-0003-0464-5036</uri>
+	</translator>
+	<translator>
+		<name>Sebastian Karcher</name>
+		<uri>https://orcid.org/0000-0001-8249-7388</uri>
+	</translator>
+	<translator>
+		<name>Rintze M. Zelle</name>
+		<uri>https://orcid.org/0000-0003-1779-8883</uri>
+	</translator>
+	<translator>
+		<name>Denis Meier</name>
+	</translator>
+	<translator>
+		<name>Brenton M. Wiernik</name>
+		<uri>https://orcid.org/0000-0001-9560-6336</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+sv-SE
+<info>
+	<translator>
+		<name>torfeur</name>
+	</translator>
+	<translator>
+		<name>Sylvester Keil</name>
+	</translator>
+	<translator>
+		<name>Sebastian Karcher</name>
+	</translator>
+	<translator>
+		<name>Ulf Harnhammar</name>
+	</translator>
+	<translator>
+		<name>Julian Lenell</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-06-01T22:29:02+00:00</updated>
+</info>
+
+---
+
+it-IT
+<info>
+	<translator>
+		<name>Filippo Vomiero</name>
+		<email>filippo.vomiero@unipd.it</email>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-06-30T00:00:00+00:00</updated>
+</info>
+
+---
+
+es-MX
+<info>
+	<translator>
+		<name>Juan Ignacio Flores Salgado</name>
+		<uri>https://www.mendeley.com/profiles/juan-ignacio-flores-salgado/</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+zh-TW
+<info>
+	<translator>
+		<name>sati-bodhi</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+nl-NL
+<info>
+	<translator>
+		<name>Rintze M. Zelle</name>
+		<uri>http://twitter.com/rintzezelle</uri>
+	</translator>
+	<translator>
+		<name>K. Avonts</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+fr-FR
+<info>
+	<translator>
+		<name>Grégoire Colly</name>
+	</translator>
+	<translator>
+		<name>Collectif Zotero francophone</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-18T05:52:35+00:00</updated>
+</info>
+
+---
+
+vi-VN
+<info>
+	<translator>
+		<name>dowens76</name>
+	</translator>
+	<translator>
+		<name>Hung Quoc Vo</name>
+	</translator>
+	<translator>
+		<name>Tran Quang Cuong</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+tl-PH
+<info>
+	<translator>
+		<name>leen p</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-02-01T00:00:00+00:00</updated>
+</info>
+
+---
+
+de-AT
+<info>
+	<translator>
+		<name>Till A. Heilmann</name>
+	</translator>
+	<translator>
+		<name>Georg Duffner</name>
+	</translator>
+	<translator>
+		<name>Sebastian Karcher</name>
+	</translator>
+	<translator>
+		<name>Sylvester Keil</name>
+	</translator>
+	<translator>
+		<name>jakov</name>
+	</translator>
+	<translator>
+		<name>Frank Bennett</name>
+	</translator>
+	<translator>
+		<name>Patrick O'Brien</name>
+	</translator>
+	<translator>
+		<name>Nicolas Chachereau</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+brh-PK
+<info>
+	<translator>
+		<name>عثمان</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-18T05:53:06+00:00</updated>
+</info>
+
+---
+
+is-IS
+<info>
+	<translator>
+		<name>dadamaster</name>
+	</translator>
+	<translator>
+		<name>styrmirm</name>
+	</translator>
+	<translator>
+		<name>magnimarels</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:01+00:00</updated>
+</info>
+
+---
+
+ca-AD
+<info>
+	<translator>
+		<name>anidal</name>
+	</translator>
+	<translator>
+		<name>javimat</name>
+	</translator>
+	<translator>
+		<name>jotaemi</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:08:07+00:00</updated>
+</info>
+
+---
+
+en-GB
+<info>
+	<translator>
+		<name>Andrew Dunning</name>
+		<uri>https://orcid.org/0000-0003-0464-5036</uri>
+	</translator>
+	<translator>
+		<name>Sebastian Karcher</name>
+		<uri>https://orcid.org/0000-0001-8249-7388</uri>
+	</translator>
+	<translator>
+		<name>Rintze M. Zelle</name>
+		<uri>https://orcid.org/0000-0003-1779-8883</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+id-ID
+<info>
+	<translator>
+		<name>faizhabibullah</name>
+	</translator>
+	<translator>
+		<name>Deden Habibi</name>
+	</translator>
+	<translator>
+		<name>xbypass</name>
+	</translator>
+	<translator>
+		<name>mzaini30</name>
+	</translator>
+	<translator>
+		<name>rusli3</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+pt-BR
+<info>
+	<translator>
+		<name>José Antonio Meira da Rocha</name>
+	</translator>
+	<translator>
+		<name>Meira da Rocha</name>
+	</translator>
+	<translator>
+		<name>Renato Cirino</name>
+	</translator>
+	<translator>
+		<name>André Luiz Appel</name>
+		<uri>https://orcid.org/0000-0002-9608-803X</uri>
+	</translator>
+	<translator>
+		<name>Isabelly Silva</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+ja-JP
+<info>
+	<translator>
+		<name>Shoji Takahashi</name>
+	</translator>
+	<translator>
+		<name>cmplstofB</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+	<!--
+      日本語化にあたって参考にした文献
+      * SIST 02:2007「参照文献の書き方」
+      * JIS X 0807:1999「電子文献の引用法」
+    -->
+</info>
+
+---
+
+la
+<info>
+	<translator>
+		<name>Andrew Dunning</name>
+		<uri>https://orcid.org/0000-0003-0464-5036</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+uk-UA
+<info>
+	<translator>
+		<name>Bohdana Ivahnenko</name>
+		<email>ivahnenko.bohdana@knu.ua</email>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+hy-AM
+<info>
+	<translator>
+		<name>Hayk M. Kocharyan</name>
+		<uri>https://orcid.org/0000-0002-1370-3325</uri>
+	</translator>
+	<translator>
+		<name>Marat M. Yavrumyan</name>
+		<uri>https://orcid.org/0000-0002-9722-0653</uri>
+	</translator>
+	<translator>
+		<name>Armenian Language Technology Research Laboratory</name>
+		<uri>https://github.com/RLALT</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-31T12:37:21+04:00</updated>
+</info>
+
+---
+
+sr-Latn-RS
+<info>
+	<translator>
+		<name>Nikola N. Grubor</name>
+		<email>nikola.n.grubor@med.bg.ac.rs</email>
+		<uri>nikola-grubor.github.io/</uri>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-18T05:50:06+00:00</updated>
+</info>
+
+---
+
+sk-SK
+<info>
+	<translator>
+		<name>Tomáš Ferianc</name>
+	</translator>
+	<translator>
+		<name>kohafan</name>
+	</translator>
+	<translator>
+		<name>Peter Kubala</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+ms-MY
+<info>
+	<translator>
+		<name>Fareed Sairi</name>
+		<email>fareed@ukm.edu.my</email>
+	</translator>
+	<translator>
+		<name>Farah Diba Abu Bakar</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+</info>
+
+---
+
+el-GR
+<info>
+	<translator>
+		<name>thanasis57</name>
+	</translator>
+	<translator>
+		<name>dimtamb</name>
+	</translator>
+	<translator>
+		<name>Patrick O'Brien</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+th-TH
+<info>
+	<translator>
+		<name>Dusit Laohasinnarong</name>
+	</translator>
+	<translator>
+		<name>Watcharakorn Kaobath</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+pt-PT
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:24:00+00:00</updated>
+	<translator>
+		<name>Jonadabe PT</name>
+	</translator>
+	<translator>
+		<name>André Luiz Appel</name>
+		<uri>https://orcid.org/0000-0002-9608-803X</uri>
+	</translator>
+</info>
+
+---
+
+af-ZA
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2025-10-16T03:08:07+00:00</updated>
+</info>
+
+---
+
+lt-LT
+<info>
+	<translator>
+		<name>Valdemaras Klumbys</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+fa-IR
+<info>
+	<translator>
+		<name>Hamed Heydari</name>
+	</translator>
+	<translator>
+		<name>abdealikhurrum</name>
+	</translator>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+
+ko-KR
+<info>
+	<rights license="http://creativecommons.org/licenses/by-sa/3.0/">This work is licensed under a Creative Commons Attribution-ShareAlike 3.0 License</rights>
+	<updated>2026-01-10T00:00:00+00:00</updated>
+</info>
+
+---
+

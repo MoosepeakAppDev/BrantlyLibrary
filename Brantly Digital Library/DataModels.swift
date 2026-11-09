@@ -1,12 +1,55 @@
 import Foundation
 
-enum BookCategory: String, CaseIterable, Identifiable, Codable {
+enum BookCategory: String, CaseIterable, Identifiable, Codable, Sendable {
     case fiction = "Fiction"
     case nonFiction = "Non-Fiction"
     case academic = "Academic"
     case reference = "Reference"
-    
+    /// No metadata indicated a category yet.
+    case uncategorized = "Uncategorized"
+
     var id: String { rawValue }
+
+    /// Reads unknown values, such as a category added by a newer version, as Uncategorized
+    /// so one record cannot stop a shared library from loading.
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        switch value.lowercased().filter(\.isLetter) {
+        case "fiction": self = .fiction
+        case "nonfiction": self = .nonFiction
+        case "academic": self = .academic
+        case "reference": self = .reference
+        default: self = .uncategorized
+        }
+    }
+}
+
+enum FictionGenre: String, CaseIterable, Identifiable, Codable, Sendable {
+    case literary = "Literary fiction"
+    case historical = "Historical fiction"
+    case scienceFiction = "Science fiction"
+    case fantasy = "Fantasy"
+    case mystery = "Mystery"
+    case thriller = "Thriller"
+    case horror = "Horror"
+    case romance = "Romance"
+    case crime = "Crime"
+    case adventure = "Adventure"
+    case youngAdult = "Young adult"
+    case children = "Children’s fiction"
+    case shortStories = "Short stories"
+    case graphicNovel = "Graphic novel"
+
+    var id: Self { self }
+}
+
+enum BookFlag: String, CaseIterable, Identifiable, Codable {
+    case red = "Red"
+    case yellow = "Yellow"
+    case green = "Green"
+
+    var id: Self { self }
+    var systemImage: String { "flag.fill" }
 }
 
 struct Book: Identifiable, Hashable, Codable {
@@ -19,8 +62,14 @@ struct Book: Identifiable, Hashable, Codable {
     var addedDate: Date
     var lastOpenDate: Date?
     var rating: Int? = 0
+    var flag: BookFlag?
     var tags: [String] = []
-    var category: BookCategory = .fiction
+    var category: BookCategory = .uncategorized
+    var genre: FictionGenre?
+    var categoryIsUserAssigned = false
+    var genreIsUserAssigned = false
+    /// Original record ID when this copy preserves a simultaneous-edit conflict.
+    var conflictOf: UUID?
     var series: String?
     var seriesIndex: Int?
     var isbn: String?
@@ -44,7 +93,7 @@ struct Book: Identifiable, Hashable, Codable {
         lastOpenDate: Date? = nil,
         rating: Int? = 0,
         tags: [String] = [],
-        category: BookCategory = .fiction,
+        category: BookCategory = .uncategorized,
         series: String? = nil,
         seriesIndex: Int? = nil,
         isbn: String? = nil,
@@ -72,7 +121,7 @@ struct Book: Identifiable, Hashable, Codable {
     }
     
     enum CodingKeys: String, CodingKey {
-        case alternateDocuments, research, id, title, author, format, filePath, fileSize, addedDate, lastOpenDate, rating, tags, category, series, seriesIndex, isbn, publisher, publicationDate, description, publicationDateText, coverData, publicationPlace, copyrightYear
+        case alternateDocuments, research, id, title, author, format, filePath, fileSize, addedDate, lastOpenDate, rating, flag, tags, category, genre, categoryIsUserAssigned, genreIsUserAssigned, conflictOf, series, seriesIndex, isbn, publisher, publicationDate, description, publicationDateText, coverData, publicationPlace, copyrightYear
     }
     
     init(from decoder: Decoder) throws {
@@ -86,8 +135,14 @@ struct Book: Identifiable, Hashable, Codable {
         addedDate = try container.decode(Date.self, forKey: .addedDate)
         lastOpenDate = try container.decodeIfPresent(Date.self, forKey: .lastOpenDate)
         rating = try container.decodeIfPresent(Int.self, forKey: .rating)
+        flag = try container.decodeIfPresent(BookFlag.self, forKey: .flag)
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
-        category = try container.decode(BookCategory.self, forKey: .category)
+        category = try container.decodeIfPresent(BookCategory.self, forKey: .category) ?? .uncategorized
+        // An unknown genre is dropped rather than failing the whole catalog; genres describe fiction only.
+        genre = category == .fiction ? (try? container.decodeIfPresent(FictionGenre.self, forKey: .genre)) ?? nil : nil
+        categoryIsUserAssigned = try container.decodeIfPresent(Bool.self, forKey: .categoryIsUserAssigned) ?? false
+        genreIsUserAssigned = try container.decodeIfPresent(Bool.self, forKey: .genreIsUserAssigned) ?? false
+        conflictOf = try container.decodeIfPresent(UUID.self, forKey: .conflictOf)
         series = try container.decodeIfPresent(String.self, forKey: .series)
         seriesIndex = try container.decodeIfPresent(Int.self, forKey: .seriesIndex)
         isbn = try container.decodeIfPresent(String.self, forKey: .isbn)
@@ -113,8 +168,13 @@ struct Book: Identifiable, Hashable, Codable {
         try container.encode(addedDate, forKey: .addedDate)
         try container.encodeIfPresent(lastOpenDate, forKey: .lastOpenDate)
         try container.encodeIfPresent(rating, forKey: .rating)
+        try container.encodeIfPresent(flag, forKey: .flag)
         try container.encode(tags, forKey: .tags)
         try container.encode(category, forKey: .category)
+        try container.encodeIfPresent(genre, forKey: .genre)
+        try container.encode(categoryIsUserAssigned, forKey: .categoryIsUserAssigned)
+        try container.encode(genreIsUserAssigned, forKey: .genreIsUserAssigned)
+        try container.encodeIfPresent(conflictOf, forKey: .conflictOf)
         try container.encodeIfPresent(series, forKey: .series)
         try container.encodeIfPresent(seriesIndex, forKey: .seriesIndex)
         try container.encodeIfPresent(isbn, forKey: .isbn)
@@ -128,6 +188,13 @@ struct Book: Identifiable, Hashable, Codable {
         try container.encode(research, forKey: .research)
         try container.encode(alternateDocuments, forKey: .alternateDocuments)
     }
+}
+
+extension Book {
+    /// Reference records imported or added by identifier may have no file until one is attached.
+    nonisolated var hasFile: Bool { !filePath.isEmpty }
+    /// The file format, or "No file" for reference-only records.
+    nonisolated var kindLabel: String { hasFile ? format.rawValue : "No file" }
 }
 
 enum BookFormat: String, CaseIterable, Identifiable, Codable {

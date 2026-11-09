@@ -69,7 +69,8 @@ struct CollectionShelvesView: View {
                     }
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
         }
     }
 }
@@ -109,7 +110,7 @@ private struct ShelfCard: View {
             if !info.summary.isEmpty { Text(info.summary).font(.caption).lineLimit(2) }
             if !progress.isEmpty { Text(progress).font(.caption).foregroundStyle(.secondary) }
         }
-        .padding(12)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(RoundedRectangle(cornerRadius: 12))

@@ -71,6 +71,16 @@ enum ResearchUtilities {
             .filter { !$0.isEmpty }.count + book.tags.count + r.projects.count + (book.coverData == nil ? 0 : 1)
     }
 
+    /// Identity keys used to recognize the same work: DOI, ISBN, and title with author.
+    static func identityKeys(_ book: Book) -> [String] {
+        var keys: [String] = []
+        if let doi = CrossrefService.normalizedDOI(book.research.doi) { keys.append("doi:" + doi.lowercased()) }
+        if let isbn = BookMetadataService.normalizedISBN(book.isbn ?? "") { keys.append("isbn:" + isbn) }
+        let title = book.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !title.isEmpty, title != "untitled" { keys.append("title:" + title + "|" + book.author.lowercased()) }
+        return keys
+    }
+
     static func isPossibleDuplicate(_ a: Book, _ b: Book) -> Bool {
         if let doi = CrossrefService.normalizedDOI(a.research.doi),
            let other = CrossrefService.normalizedDOI(b.research.doi), doi.lowercased() == other.lowercased() { return true }
@@ -93,7 +103,7 @@ enum ResearchUtilities {
             }
             if result.coverData == nil { result.coverData = other.coverData }
             for path in [\ResearchMetadata.doi, \.container, \.volume, \.issue, \.pages, \.edition, \.editors,
-                         \.issn, \.url, \.institution, \.thesisType, \.reportNumber] {
+                         \.issn, \.url, \.institution, \.thesisType, \.reportNumber, \.accessed, \.pmid, \.arxivID, \.citationKey] {
                 if result.research[keyPath: path].isEmpty { result.research[keyPath: path] = other.research[keyPath: path] }
             }
             for path in [\ResearchMetadata.notes, \.question, \.framework, \.methods, \.population, \.findings, \.limitations, \.interpretation, \.evidencePage] {
@@ -103,9 +113,19 @@ enum ResearchUtilities {
                     else { result.research[keyPath: path] += "\n\nFrom \(other.title):\n" + extra }
                 }
             }
-            let attachment = AlternateDocument(id: other.id, title: other.title,
-                                               filename: URL(fileURLWithPath: other.filePath).lastPathComponent, format: other.format)
-            for file in [attachment] + other.alternateDocuments where !result.alternateDocuments.contains(where: { $0.id == file.id }) {
+            var files = other.alternateDocuments
+            if other.hasFile {
+                if !result.hasFile {
+                    // A reference-only record adopts the duplicate's file as its main file.
+                    result.filePath = other.filePath
+                    result.format = other.format
+                    result.fileSize = other.fileSize
+                } else {
+                    files.insert(AlternateDocument(id: other.id, title: other.title,
+                                                   filename: URL(fileURLWithPath: other.filePath).lastPathComponent, format: other.format), at: 0)
+                }
+            }
+            for file in files where !result.alternateDocuments.contains(where: { $0.id == file.id }) {
                 result.alternateDocuments.append(file)
             }
         }
@@ -164,14 +184,35 @@ enum ResearchUtilities {
             kind = "techreport"
             fields += [("institution", escape(institution)), ("number", escape(research.reportNumber)),
                        ("address", escape(book.publicationPlace ?? ""))]
+        case .conference:
+            kind = "inproceedings"
+            fields += [("booktitle", escape(research.container)), ("editor", names(research.editors)),
+                       ("publisher", escape(book.publisher ?? "")), ("address", escape(book.publicationPlace ?? ""))]
+        case .newspaper, .magazine:
+            // biblatex reads these as articles; entrysubtype keeps the distinction.
+            kind = "article"
+            fields += [("journal", escape(research.container)), ("volume", escape(research.volume)),
+                       ("number", escape(research.issue)), ("entrysubtype", research.kind == .newspaper ? "newspaper" : "magazine")]
+        case .preprint:
+            kind = "misc"
+            fields += [("howpublished", escape(research.container)), ("note", "Preprint")]
+        case .webpage:
+            kind = "misc"
+            fields += [("howpublished", escape(research.container))]
         }
         fields += [("pages", escape(research.pages).replacingOccurrences(of: "–", with: "--")),
                    // DOI and URL are read verbatim by BibTeX packages; only strip characters that end the field.
-                   ("doi", verbatim(research.doi)), ("url", verbatim(research.url))]
+                   ("doi", verbatim(research.doi)), ("url", verbatim(research.url)), ("urldate", verbatim(research.accessed))]
+        if !research.arxivID.isEmpty {
+            fields += [("eprint", verbatim(research.arxivID)), ("archiveprefix", "arXiv")]
+        }
+        fields += [("pmid", verbatim(research.pmid)), ("abstract", escape(book.description ?? "")),
+                   ("keywords", escape(book.tags.joined(separator: ", ")))]
         if let date = book.publicationDateText, let range = date.range(of: #"\b[12]\d{3}\b"#, options: .regularExpression) {
             fields.append(("year", String(date[range])))
         }
-        return "@\(kind){brantly\(book.id.uuidString.replacingOccurrences(of: "-", with: "")),\n" +
+        let key = research.citationKey.isEmpty ? "brantly" + book.id.uuidString.replacingOccurrences(of: "-", with: "") : research.citationKey
+        return "@\(kind){\(key),\n" +
             fields.filter { !$0.1.isEmpty }.map { "  \($0.0) = {\($0.1)}" }.joined(separator: ",\n") + "\n}\n"
     }
 

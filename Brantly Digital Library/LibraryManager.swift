@@ -2,13 +2,14 @@ import Foundation
 import Observation
 
 enum LibraryStorageError: LocalizedError {
-    case changed, invalidPath, destinationNotEmpty, unavailable
+    case changed, invalidPath, destinationNotEmpty, unavailable, libraryExists
     var errorDescription: String? {
         switch self {
-        case .changed: "The catalog changed on disk. Wait for Nextcloud to finish syncing, then reload the library before editing again."
+        case .changed: "The synced catalog changed while this operation was running. Reload the library and try again."
         case .invalidPath: "The catalog contains a file path outside its library folder."
         case .destinationNotEmpty: "Choose an empty folder for a library copy. To use an existing library, choose Open library folder."
         case .unavailable: "The library is unavailable. Reconnect its folder before making changes."
+        case .libraryExists: "This folder already contains a library. To use it, choose Open library folder."
         }
     }
 }
@@ -29,10 +30,18 @@ final class LibraryManager {
     private let remembersLocation: Bool
     private static let bookmarkKey = "libraryFolderBookmark"
 
+    /// The library kept in the app's own storage when no other folder is chosen.
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("BrantlyLibrary/Default Library", isDirectory: true)
+    }
+
+    /// False when the library could not be loaded, such as when its folder was deleted.
+    var isAvailable: Bool { library != nil }
+
     init(directory: URL? = nil) {
         remembersLocation = directory == nil
-        self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("BrantlyLibrary/Default Library", isDirectory: true)
+        self.directory = directory ?? Self.defaultDirectory
         do {
             if directory == nil, let bookmark = UserDefaults.standard.data(forKey: Self.bookmarkKey) {
                 var stale = false
@@ -61,18 +70,19 @@ final class LibraryManager {
         var snapshot = try decoder.decode(Library.self, from: data)
         snapshot.books = try snapshot.books.map { book in
             var resolved = book
+            let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
             // Legacy catalogs used absolute paths. Managed files already have UUID names.
+            // Reference-only records have no file and keep an empty path.
             let relative = book.filePath.hasPrefix("/") ? URL(fileURLWithPath: book.filePath).lastPathComponent : book.filePath
             let file = root.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
-            let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
-            guard file.path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
+            guard !book.hasFile || file.path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
             for attachment in book.alternateDocuments {
                 guard attachment.filename == URL(fileURLWithPath: attachment.filename).lastPathComponent,
                       !attachment.filename.hasPrefix("."),
                       root.appendingPathComponent(attachment.filename).resolvingSymlinksInPath().path.hasPrefix(base)
                 else { throw LibraryStorageError.invalidPath }
             }
-            resolved.filePath = file.path
+            resolved.filePath = book.hasFile ? file.path : ""
             // Covers live beside the catalog; older catalogs still carry them inline.
             if resolved.coverData == nil {
                 resolved.coverData = try? Data(contentsOf: Self.coverURL(for: book.id, in: root))
@@ -96,9 +106,11 @@ final class LibraryManager {
         var covers: [(url: URL, data: Data)] = []
         portable.books = try snapshot.books.map { book in
             var stored = book
-            let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.resolvingSymlinksInPath().path
-            guard path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
-            stored.filePath = String(path.dropFirst(base.count))
+            if book.hasFile {
+                let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.resolvingSymlinksInPath().path
+                guard path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
+                stored.filePath = String(path.dropFirst(base.count))
+            }
             // Keep image bytes out of catalog.json so each save and History snapshot stays small.
             if let cover = book.coverData {
                 let url = Self.coverURL(for: book.id, in: root)
@@ -195,6 +207,34 @@ final class LibraryManager {
         }
     }
 
+    /// Creates an empty library in a folder that does not already hold one, and switches to it.
+    /// The current library is left untouched.
+    func createLibrary(at root: URL) throws {
+        let accessed = root.startAccessingSecurityScopedResource()
+        do {
+            let catalog = root.appendingPathComponent("catalog.json")
+            guard !FileManager.default.fileExists(atPath: catalog.path) else { throw LibraryStorageError.libraryExists }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let encoded = try encode(Library(name: "My Library", pathString: root.path, books: []), at: root)
+            try writeNewCatalog(encoded.data, to: catalog)
+            try remember(root)
+            try load(from: root, createIfMissing: false)
+            if accessed { scopedURLs.append(root) }
+        } catch {
+            if accessed { root.stopAccessingSecurityScopedResource() }
+            throw error
+        }
+    }
+
+    /// Uses the library in the app's own storage, creating it if needed, and forgets any other folder.
+    /// An existing library there is opened as it is, never replaced.
+    func useLibraryOnThisMac() throws {
+        let root = Self.defaultDirectory
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try load(from: root, createIfMissing: true)
+        if remembersLocation { UserDefaults.standard.removeObject(forKey: Self.bookmarkKey) }
+    }
+
     func copyLibrary(to root: URL) throws {
         guard var snapshot = library else { throw LibraryStorageError.unavailable }
         let accessed = root.startAccessingSecurityScopedResource()
@@ -206,6 +246,7 @@ final class LibraryManager {
         var created: [URL] = []
         do {
             snapshot.books = try books.map { book in
+                guard book.hasFile else { return book }
                 let source = URL(fileURLWithPath: book.filePath)
                 let destination = root.appendingPathComponent(book.id.uuidString).appendingPathExtension(source.pathExtension)
                 try FileManager.default.copyItem(at: source, to: destination)
@@ -239,35 +280,103 @@ final class LibraryManager {
         guard var snapshot = library else { throw LibraryStorageError.unavailable }
         snapshot.books = updated
         configure?(&snapshot)
-        let encoded = try encode(snapshot, at: directory)
-        let data = encoded.data
         let catalog = directory.appendingPathComponent("catalog.json")
         let history = directory.appendingPathComponent("History", isDirectory: true)
         var coordinationError: NSError?
         var writeError: Error?
+        var savedSnapshot = snapshot
+        var savedData = Data()
         NSFileCoordinator().coordinate(writingItemAt: catalog, options: .forReplacing, error: &coordinationError) { url in
             do {
-                guard try Data(contentsOf: url) == loadedCatalog else { throw LibraryStorageError.changed }
-                // Covers are written only once the catalog is known to be current, so a stale
-                // copy can never overwrite a cover changed on another Mac.
+                let currentData = try Data(contentsOf: url)
+                if let loadedCatalog, currentData != loadedCatalog {
+                    let base = try decode(loadedCatalog, at: directory)
+                    let remote = try decode(currentData, at: directory)
+                    savedSnapshot = Self.mergedCatalog(base: base, local: snapshot, remote: remote)
+                }
+                let encoded = try encode(savedSnapshot, at: directory)
+                savedData = encoded.data
                 try writeCovers(encoded.covers)
                 try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
-                // Unique snapshots survive sync collisions on catalog.json. The catalog as loaded
-                // is archived once per session; after that, each save's result is the prior state.
                 if let loadedCatalog, !loadedSnapshotArchived {
                     try loadedCatalog.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
                 }
-                try data.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
-                try data.write(to: url, options: .atomic)
+                if currentData != loadedCatalog {
+                    try currentData.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
+                }
+                try savedData.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
+                try savedData.write(to: url, options: .atomic)
             } catch { writeError = error }
         }
         if let coordinationError { throw coordinationError }
         if let writeError { throw writeError }
         loadedSnapshotArchived = true
         Self.pruneHistory(in: history)
-        loadedCatalog = data
-        library = snapshot
-        books = updated
+        loadedCatalog = savedData
+        library = savedSnapshot
+        books = savedSnapshot.books
+    }
+
+    /// Three-way merges a catalog changed on another Mac. Independent record changes combine.
+    /// When both Macs changed the same record, the remote version is retained as a conflict copy
+    /// instead of silently discarding either person's work.
+    private static func mergedCatalog(base: Library, local: Library, remote: Library) -> Library {
+        var merged = remote
+        let baseBooks = Dictionary(uniqueKeysWithValues: base.books.map { ($0.id, $0) })
+        let localBooks = Dictionary(uniqueKeysWithValues: local.books.map { ($0.id, $0) })
+        let remoteBooks = Dictionary(uniqueKeysWithValues: remote.books.map { ($0.id, $0) })
+        let ids = Set(baseBooks.keys).union(localBooks.keys).union(remoteBooks.keys)
+        var books: [Book] = []
+
+        for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
+            let original = baseBooks[id]
+            let localBook = localBooks[id]
+            let remoteBook = remoteBooks[id]
+            if localBook == original {
+                if let remoteBook { books.append(remoteBook) }
+            } else if remoteBook == original {
+                if let localBook { books.append(localBook) }
+            } else if localBook == remoteBook {
+                if let localBook { books.append(localBook) }
+            } else if let localBook, let remoteBook {
+                books.append(localBook)
+                var conflict = remoteBook
+                conflict.id = UUID()
+                conflict.conflictOf = id
+                conflict.title += " — Conflict from another Mac"
+                books.append(conflict)
+            } else {
+                // A deletion racing with an edit keeps the edited record to avoid data loss.
+                if let changed = localBook ?? remoteBook { books.append(changed) }
+            }
+        }
+        merged.books = books
+        merged.projectNames = Array(Set((remote.projectNames ?? []) + (local.projectNames ?? []))).sorted()
+        merged.collectionInfo = (remote.collectionInfo ?? [:]).merging(local.collectionInfo ?? [:]) { _, local in local }
+
+        var smart = Dictionary(uniqueKeysWithValues: (remote.smartCollections ?? []).map { ($0.id, $0) })
+        for item in local.smartCollections ?? [] { smart[item.id] = item }
+        merged.smartCollections = smart.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+
+        var notebooks = remote.notebooks ?? [:]
+        for (name, localEntries) in local.notebooks ?? [:] {
+            var entries = Dictionary(uniqueKeysWithValues: (notebooks[name] ?? []).map { ($0.id, $0) })
+            for entry in localEntries { entries[entry.id] = entry }
+            notebooks[name] = entries.values.sorted { $0.added < $1.added }
+        }
+        merged.notebooks = notebooks
+        return merged
+    }
+
+    func resolveConflict(originalID: UUID, conflictID: UUID, using resolved: Book) {
+        guard books.contains(where: { $0.id == originalID }), books.contains(where: { $0.id == conflictID }) else { return }
+        var replacement = resolved
+        replacement.id = originalID
+        replacement.conflictOf = nil
+        do {
+            try persist(books.filter { $0.id != originalID && $0.id != conflictID } + [replacement])
+            errorMessage = nil
+        } catch { errorMessage = error.localizedDescription }
     }
 
     static let historyRecentCount = 50
@@ -293,16 +402,81 @@ final class LibraryManager {
     }
 
     func addBook(_ book: Book) throws {
+        try addBooks([book])
+    }
+
+    /// Adds records in one catalog save. Files are copied into the library; reference-only
+    /// records (empty `filePath`) are stored as metadata. Nothing is kept if the save fails.
+    /// - Parameter extraFiles: More formats of the same book (an EPUB beside a PDF), keyed by the
+    ///   new or existing record they belong to. Each is copied in and listed as another version.
+    func addBooks(_ newBooks: [Book], attaching extraFiles: [UUID: [URL]] = [:]) throws {
         guard library != nil else { throw LibraryStorageError.unavailable }
-        let source = URL(fileURLWithPath: book.filePath)
-        let destination = directory.appendingPathComponent(book.id.uuidString).appendingPathExtension(source.pathExtension.lowercased())
-        try FileManager.default.copyItem(at: source, to: destination)
-        var stored = book
-        stored.filePath = destination.path
-        do { try persist(books + [stored]) }
-        catch {
-            try? FileManager.default.removeItem(at: destination)
+        guard !newBooks.isEmpty || !extraFiles.isEmpty else { return }
+        var copied: [URL] = []
+        do {
+            var stored = try newBooks.map { book -> Book in
+                guard book.hasFile else { return book }
+                let destination = try copyIntoLibrary(URL(fileURLWithPath: book.filePath), id: book.id)
+                copied.append(destination)
+                var stored = book
+                stored.filePath = destination.path
+                return stored
+            }
+            var existing = books
+            for (id, files) in extraFiles {
+                let versions = try files.map { file -> AlternateDocument in
+                    guard let format = BookFormat(rawValue: file.pathExtension.uppercased()) else {
+                        throw CocoaError(.fileReadUnsupportedScheme)
+                    }
+                    let versionID = UUID()
+                    let destination = try copyIntoLibrary(file, id: versionID)
+                    copied.append(destination)
+                    return AlternateDocument(id: versionID, title: file.deletingPathExtension().lastPathComponent,
+                                             filename: destination.lastPathComponent, format: format)
+                }
+                if let index = stored.firstIndex(where: { $0.id == id }) {
+                    stored[index].alternateDocuments += versions
+                } else if let index = existing.firstIndex(where: { $0.id == id }) {
+                    existing[index].alternateDocuments += versions
+                } else {
+                    throw LibraryStorageError.unavailable
+                }
+            }
+            try persist(existing + stored)
+        } catch {
+            for file in copied { try? FileManager.default.removeItem(at: file) }
             throw error
+        }
+    }
+
+    private func copyIntoLibrary(_ source: URL, id: UUID) throws -> URL {
+        let destination = directory.appendingPathComponent(id.uuidString).appendingPathExtension(source.pathExtension.lowercased())
+        try FileManager.default.copyItem(at: source, to: destination)
+        return destination
+    }
+
+    /// Attaches a file to a record that has none, or replaces nothing: a record that already
+    /// has a file keeps it and receives the new file as another version.
+    func attachFile(_ source: URL, to id: UUID) throws {
+        guard var book = books.first(where: { $0.id == id }) else { return }
+        guard let format = BookFormat(rawValue: source.pathExtension.uppercased()) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
+        let size = (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        if book.hasFile {
+            let versionID = UUID()
+            let destination = try copyIntoLibrary(source, id: versionID)
+            book.alternateDocuments.append(AlternateDocument(id: versionID, title: source.deletingPathExtension().lastPathComponent,
+                                                             filename: destination.lastPathComponent, format: format))
+            do { try persist(books.map { $0.id == id ? book : $0 }) }
+            catch { try? FileManager.default.removeItem(at: destination); throw error }
+        } else {
+            let destination = try copyIntoLibrary(source, id: id)
+            book.filePath = destination.path
+            book.format = format
+            book.fileSize = size
+            do { try persist(books.map { $0.id == id ? book : $0 }) }
+            catch { try? FileManager.default.removeItem(at: destination); throw error }
         }
     }
 
@@ -502,6 +676,19 @@ final class LibraryManager {
             try persist(books.map { byID[$0.id] ?? $0 })
             errorMessage = nil
         } catch { errorMessage = "Could not save changes: \(error.localizedDescription)" }
+    }
+
+    /// Re-runs category suggestions for records whose category or genre the user did not choose.
+    /// - Parameter ids: The records to update; all records when nil.
+    /// - Returns: The number of records whose category or genre changed.
+    @discardableResult
+    func resuggestAutomaticCategories(for ids: Set<UUID>? = nil) -> Int {
+        let changed = books.filter { ids?.contains($0.id) ?? true }.compactMap { book -> Book? in
+            let suggested = BookCategorySuggester.applySuggestions(to: book, clearingUnsupported: true)
+            return suggested.category != book.category || suggested.genre != book.genre ? suggested : nil
+        }
+        if !changed.isEmpty { updateBooks(changed) }
+        return errorMessage == nil ? changed.count : 0
     }
 
     /// Removes catalog entries only; files stay in the library folder, as with a single removal.

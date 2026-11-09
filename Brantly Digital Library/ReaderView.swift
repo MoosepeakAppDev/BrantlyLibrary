@@ -19,6 +19,7 @@ enum ReaderMarkupTool: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class PDFReaderSession {
     let view = MarkupPDFView()
+    let epub = EPUBReaderSession()
 
     init() {
         view.readerSession = self
@@ -32,9 +33,34 @@ final class PDFReaderSession {
     var canUndo = false
     var note = ""
     var showNotebook = false
+    var showAIReading = false
+    var showMetadata = false
     var hasSelection = false
     var markupColor = Color.yellow
     var markupTool = ReaderMarkupTool.select
+
+    var selectedText: String? {
+        let text = view.currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text?.isEmpty == false ? text : nil
+    }
+
+    var currentPageNumber: Int? {
+        guard let document = view.document, let page = view.currentPage else { return nil }
+        return document.index(for: page) + 1
+    }
+
+    var currentPageText: String? {
+        view.currentPage?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func documentPages() -> [PDFTextPage] {
+        guard let document = view.document else { return [] }
+        return (0..<document.pageCount).compactMap { index in
+            guard let text = document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { return nil }
+            return PDFTextPage(number: index + 1, text: text)
+        }
+    }
 
     var currentScale: CGFloat = 1.0
     var isAutoScaled: Bool = true
@@ -293,6 +319,7 @@ struct ReaderEntry: Identifiable {
 }
 
 struct ReaderView: View {
+    @Environment(LibraryManager.self) private var library
     let book: Book
     @Bindable var session: PDFReaderSession
     let close: () -> Void
@@ -300,11 +327,29 @@ struct ReaderView: View {
     let dockBelow: () -> Void
     let detach: (() -> Void)?
     let fullScreen: (() -> Void)?
+    let isFocused: Bool
+    let toggleFocus: () -> Void
     @State private var editingAnnotation: ReaderEntry?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
+                if isFocused {
+                    if book.format == .pdf {
+                        ReaderZoomControl(session: session)
+                    }
+                    Spacer()
+                    Text(book.title).font(.headline).lineLimit(1)
+                    Spacer()
+                    Button {
+                        toggleFocus()
+                    } label: {
+                        Label("Exit Focus", systemImage: "arrow.down.right.and.arrow.up.left")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("Return to the library")
+                } else {
                 Menu {
                     Button("Dock beside library", action: dockSide)
                     Button("Dock below library", action: dockBelow)
@@ -367,8 +412,35 @@ struct ReaderView: View {
                     Button("Undo markup", systemImage: "arrow.uturn.backward") { session.undoMarkup() }
                         .disabled(!session.canUndo)
                         .help("Undo markup")
+                    Button { session.showAIReading.toggle() } label: { Label("AI Reading and Review", systemImage: "sparkles") }
+                        .help("Toggle local AI reading tools")
+                }
+                if book.format == .pdf || book.format == .epub || book.format == .kepub {
                     Button { session.showNotebook.toggle() } label: { Label("Notebook", systemImage: "note.text") }
                         .help("Toggle notebook")
+                }
+                Button {
+                    session.showMetadata.toggle()
+                } label: {
+                    Label("Metadata", systemImage: "slider.horizontal.3")
+                }
+                .help("Toggle metadata drawer")
+                Button {
+                    session.showNotebook = false
+                    session.showAIReading = false
+                    session.showMetadata = false
+                    toggleFocus()
+                } label: {
+                    Label("Focus Reading", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+                .help("Show only the reader while preserving markup tools")
+                Divider().frame(height: 18)
+                Button(action: close) {
+                    Label("Close Reader", systemImage: "xmark.circle.fill")
+                        .labelStyle(.titleAndIcon)
+                }
+                .buttonStyle(.bordered)
+                .help("Close reader and return to the library")
                 }
             }
             .labelStyle(.iconOnly)
@@ -397,10 +469,17 @@ struct ReaderView: View {
                                 .opacity(0)
                                 .allowsHitTesting(false)
                             }
-                        if session.showNotebook && geometry.size.width >= 650 {
+                        if session.showNotebook {
                             Divider()
                             VStack(alignment: .leading, spacing: 14) {
-                                Text("Your notebook").font(.system(.title2, design: .serif))
+                                HStack {
+                                    Text("Your notebook").font(.system(.title2, design: .serif))
+                                    Spacer()
+                                    Button("Close", systemImage: "xmark") {
+                                        session.showNotebook = false
+                                    }
+                                    .labelStyle(.iconOnly)
+                                }
                                 Text("Notes are attached to the current page. Highlights and notes are saved in your library’s PDF copy.")
                                     .font(.caption).foregroundStyle(.secondary)
                                 TextEditor(text: $session.note).frame(height: 90)
@@ -427,7 +506,7 @@ struct ReaderView: View {
                                                     if !entry.tags.isEmpty { Text(entry.tags).font(.caption).foregroundStyle(.teal) }
                                                 }
                                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(10)
+                                                .padding(12)
                                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                                             }
                                             .buttonStyle(.plain)
@@ -442,9 +521,46 @@ struct ReaderView: View {
                             .padding(20)
                             .frame(width: 260)
                         }
+                        if session.showAIReading && geometry.size.width >= 760 {
+                            Divider()
+                            AIReadingPanel(session: session, title: book.title)
+                                .frame(width: 330)
+                        }
+                        if session.showMetadata {
+                            Divider()
+                            if let currentBook = library.books.first(where: { $0.id == book.id }) {
+                                EditMetadataView(
+                                    book: currentBook,
+                                    compact: true,
+                                    close: { session.showMetadata = false }
+                                )
+                                .frame(width: 400)
+                            }
+                        }
                     }
-                    .sheet(isPresented: Binding(get: { session.showNotebook && geometry.size.width < 650 }, set: { session.showNotebook = $0 })) {
-                        CompactNotebook(session: session).frame(minWidth: 320, minHeight: 400)
+                    .sheet(isPresented: Binding(get: { session.showAIReading && geometry.size.width < 760 }, set: { session.showAIReading = $0 })) {
+                        AIReadingPanel(session: session, title: book.title)
+                            .frame(minWidth: 360, minHeight: 560)
+                    }
+                }
+            } else if book.format == .epub || book.format == .kepub {
+                HStack(spacing: 0) {
+                    EPUBReaderView(
+                        book: book,
+                        session: session.epub,
+                        showNotebook: session.showNotebook,
+                        closeNotebook: { session.showNotebook = false }
+                    )
+                    if session.showMetadata {
+                        Divider()
+                        if let currentBook = library.books.first(where: { $0.id == book.id }) {
+                            EditMetadataView(
+                                book: currentBook,
+                                compact: true,
+                                close: { session.showMetadata = false }
+                            )
+                            .frame(width: 400)
+                        }
                     }
                 }
             } else {

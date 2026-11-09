@@ -15,7 +15,7 @@ struct LibraryManagerTests {
         #expect((stored["filePath"] as? String)?.hasPrefix("/") == false)
     }
 
-    @Test func externalCatalogChangeIsRejected() throws {
+    @Test func simultaneousEditsKeepBothVersions() throws {
         let library = try TestLibrary()
         var book = try library.add("Original")
         let other = library.reopened()
@@ -24,8 +24,22 @@ struct LibraryManagerTests {
         other.updateBook(changed)
         book.title = "Edited here"
         library.manager.updateBook(book)
-        #expect(library.manager.errorMessage != nil)
-        #expect(library.reopened().books[0].title == "Edited on another Mac")
+        #expect(library.manager.errorMessage == nil)
+        let titles = Set(library.reopened().books.map(\.title))
+        #expect(titles.contains("Edited here"))
+        #expect(titles.contains("Edited on another Mac — Conflict from another Mac"))
+    }
+
+    @Test func simultaneousAdditionsAreMerged() throws {
+        let library = try TestLibrary()
+        let otherMac = library.reopened()
+        let first = Book(title: "Added here", author: "A", format: .pdf, filePath: "", fileSize: 0, addedDate: Date())
+        let second = Book(title: "Added elsewhere", author: "B", format: .pdf, filePath: "", fileSize: 0, addedDate: Date())
+
+        try library.manager.addBook(first)
+        try otherMac.addBook(second)
+
+        #expect(Set(library.reopened().books.map(\.title)) == ["Added here", "Added elsewhere"])
     }
 
     @Test func legacyCatalogWithoutResearchFieldsLoads() throws {

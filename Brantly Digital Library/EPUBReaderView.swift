@@ -1,0 +1,628 @@
+import SwiftUI
+import WebKit
+import Observation
+
+struct EPUBChapter: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let fileURL: URL
+    let readAccessURL: URL
+    let searchableText: String
+}
+
+struct EPUBSearchResult: Identifiable {
+    let id = UUID()
+    let chapterIndex: Int
+    let chapterTitle: String
+    let snippet: String
+}
+
+enum EPUBTheme: String, CaseIterable, Identifiable {
+    case light = "Light"
+    case sepia = "Sepia"
+    case dark = "Dark"
+
+    var id: Self { self }
+
+    var background: String {
+        switch self {
+        case .light: "#ffffff"
+        case .sepia: "#f4ecd8"
+        case .dark: "#1c1c1e"
+        }
+    }
+
+    var foreground: String {
+        switch self {
+        case .light: "#202124"
+        case .sepia: "#433422"
+        case .dark: "#e8e8ed"
+        }
+    }
+}
+
+enum EPUBLoadError: LocalizedError {
+    case invalidPackage
+    case noReadableChapters
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidPackage: "This EPUB does not contain a readable package manifest."
+        case .noReadableChapters: "No readable chapters were found in this EPUB."
+        }
+    }
+}
+
+struct EPUBAnnotation: Identifiable, Codable, Hashable {
+    let id: UUID
+    let chapterID: String
+    let chapterTitle: String
+    let quote: String
+    var note: String
+    let created: Date
+}
+
+struct EPUBArchiveLoader {
+    nonisolated static func load(url: URL, bookID: UUID) throws -> [EPUBChapter] {
+        let archive = try MetadataZIP(url: url)
+        let root = try extractedRoot(bookID: bookID)
+        try extractResources(from: archive, to: root)
+        let container = try XMLDocument(
+            data: archive.read("META-INF/container.xml"),
+            options: [.nodeLoadExternalEntitiesNever]
+        )
+        guard let packagePath = try container.nodes(forXPath: "//*[local-name()='rootfile']/@full-path").first?.stringValue else {
+            throw EPUBLoadError.invalidPackage
+        }
+        let package = try XMLDocument(data: archive.read(packagePath), options: [.nodeLoadExternalEntitiesNever])
+        let manifestNodes = try package.nodes(forXPath: "//*[local-name()='manifest']/*[local-name()='item']")
+        var manifest: [String: String] = [:]
+        for case let item as XMLElement in manifestNodes {
+            guard let id = item.attribute(forName: "id")?.stringValue,
+                  let href = item.attribute(forName: "href")?.stringValue else { continue }
+            manifest[id] = href
+        }
+        let spine = try package.nodes(forXPath: "//*[local-name()='spine']/*[local-name()='itemref']/@idref")
+            .compactMap(\.stringValue)
+        let packageBase = URL(fileURLWithPath: "/" + packagePath).deletingLastPathComponent()
+        var chapters: [EPUBChapter] = []
+        for id in spine {
+            guard let href = manifest[id] else { continue }
+            let decodedHref = href.removingPercentEncoding ?? href
+            let archivePath = packageBase.appendingPathComponent(decodedHref).standardized.path.dropFirst()
+            guard let data = try? archive.read(String(archivePath)) else { continue }
+            let title = chapterTitle(from: data) ?? "Chapter \(chapters.count + 1)"
+            chapters.append(EPUBChapter(
+                id: String(archivePath),
+                title: title,
+                fileURL: root.appendingPathComponent(String(archivePath)),
+                readAccessURL: root,
+                searchableText: searchableText(from: data)
+            ))
+        }
+        guard !chapters.isEmpty else { throw EPUBLoadError.noReadableChapters }
+        return chapters
+    }
+
+    nonisolated private static func extractedRoot(bookID: UUID) throws -> URL {
+        let cache = try FileManager.default.url(
+            for: .cachesDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let root = cache
+            .appendingPathComponent("BrantlyEPUB", isDirectory: true)
+            .appendingPathComponent(bookID.uuidString, isDirectory: true)
+        if FileManager.default.fileExists(atPath: root.path) {
+            try FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    nonisolated private static func extractResources(from archive: MetadataZIP, to root: URL) throws {
+        for name in try archive.entryNames() {
+            guard !name.hasSuffix("/"), let relative = safeRelativePath(name) else { continue }
+            guard let data = try? archive.read(name) else { continue }
+            let destination = root.appendingPathComponent(relative)
+            try FileManager.default.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: destination, options: .atomic)
+        }
+    }
+
+    nonisolated static func safeRelativePath(_ path: String) -> String? {
+        let decoded = path.removingPercentEncoding ?? path
+        guard !decoded.hasPrefix("/"), !decoded.hasPrefix("\\") else { return nil }
+        let components = decoded.split(separator: "/", omittingEmptySubsequences: true)
+        guard !components.isEmpty,
+              components.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains("\\") }) else { return nil }
+        return components.joined(separator: "/")
+    }
+
+    nonisolated private static func chapterTitle(from data: Data) -> String? {
+        guard let document = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]) else { return nil }
+        for path in ["//*[local-name()='h1'][1]", "//*[local-name()='h2'][1]", "//*[local-name()='title'][1]"] {
+            let value = (try? document.nodes(forXPath: path).first?.stringValue)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let value, !value.isEmpty { return value }
+        }
+        return nil
+    }
+
+    nonisolated private static func searchableText(from data: Data) -> String {
+        guard let document = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]) else {
+            return String(decoding: data, as: UTF8.self)
+        }
+        return (document.rootElement()?.stringValue ?? "")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+@MainActor @Observable
+final class EPUBReaderSession: NSObject, WKNavigationDelegate {
+    let webView: WKWebView
+    var chapters: [EPUBChapter] = []
+    var chapterIndex = 0
+    var fontSize = 19
+    var theme = EPUBTheme.light
+    var searchText = ""
+    var searchResults: [EPUBSearchResult] = []
+    var noteText = ""
+    var annotations: [EPUBAnnotation] = []
+    var errorMessage: String?
+    var isLoading = false
+
+    private var bookID: UUID?
+    private var loadedPath: String?
+    private var pendingScrollY = 0.0
+    private var pendingSearch: String?
+    private var backHistory: [Int] = []
+    private var forwardHistory: [Int] = []
+
+    var progress: Double {
+        guard !chapters.isEmpty else { return 0 }
+        return Double(chapterIndex + 1) / Double(chapters.count)
+    }
+
+    var progressDescription: String { "\(Int((progress * 100).rounded()))%" }
+    var canGoBack: Bool { !backHistory.isEmpty }
+    var canGoForward: Bool { !forwardHistory.isEmpty }
+
+    override init() {
+        let configuration = WKWebViewConfiguration()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        webView.navigationDelegate = self
+    }
+
+    func load(_ book: Book) async {
+        guard loadedPath != book.filePath else { return }
+        loadedPath = book.filePath
+        bookID = book.id
+        loadAnnotations()
+        isLoading = true
+        errorMessage = nil
+        do {
+            let url = URL(fileURLWithPath: book.filePath)
+            let id = book.id
+            chapters = try await Task.detached { try EPUBArchiveLoader.load(url: url, bookID: id) }.value
+            chapterIndex = min(max(UserDefaults.standard.integer(forKey: chapterKey), 0), chapters.count - 1)
+            pendingScrollY = UserDefaults.standard.double(forKey: scrollKey)
+            showCurrentChapter()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    func previousChapter() {
+        guard chapterIndex > 0 else { return }
+        selectChapter(chapterIndex - 1)
+    }
+
+    func nextChapter() {
+        guard chapterIndex + 1 < chapters.count else { return }
+        selectChapter(chapterIndex + 1)
+    }
+
+    func selectChapter(_ index: Int, recordingHistory: Bool = true) {
+        guard chapters.indices.contains(index), index != chapterIndex else { return }
+        savePosition { [weak self] in
+            guard let self else { return }
+            if recordingHistory {
+                self.backHistory.append(self.chapterIndex)
+                self.forwardHistory.removeAll()
+            }
+            self.chapterIndex = index
+            self.pendingScrollY = 0
+            self.showCurrentChapter()
+        }
+    }
+
+    func goBack() {
+        guard let destination = backHistory.popLast() else { return }
+        forwardHistory.append(chapterIndex)
+        selectChapter(destination, recordingHistory: false)
+    }
+
+    func goForward() {
+        guard let destination = forwardHistory.popLast() else { return }
+        backHistory.append(chapterIndex)
+        selectChapter(destination, recordingHistory: false)
+    }
+
+    func changeFont(by amount: Int) {
+        fontSize = min(max(fontSize + amount, 12), 36)
+        applyAppearance()
+    }
+
+    func setTheme(_ newTheme: EPUBTheme) {
+        theme = newTheme
+        applyAppearance()
+    }
+
+    func findNext() {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        let configuration = WKFindConfiguration()
+        configuration.wraps = true
+        Task { _ = try? await webView.find(query, configuration: configuration) }
+    }
+
+    func searchBook() {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            searchResults = []
+            return
+        }
+        searchResults = chapters.enumerated().compactMap { index, chapter in
+            guard let range = chapter.searchableText.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else {
+                return nil
+            }
+            let start = chapter.searchableText.index(range.lowerBound, offsetBy: -55, limitedBy: chapter.searchableText.startIndex) ?? chapter.searchableText.startIndex
+            let end = chapter.searchableText.index(range.upperBound, offsetBy: 90, limitedBy: chapter.searchableText.endIndex) ?? chapter.searchableText.endIndex
+            var snippet = String(chapter.searchableText[start..<end])
+            if start != chapter.searchableText.startIndex { snippet = "…" + snippet }
+            if end != chapter.searchableText.endIndex { snippet += "…" }
+            return EPUBSearchResult(chapterIndex: index, chapterTitle: chapter.title, snippet: snippet)
+        }
+    }
+
+    func openSearchResult(_ result: EPUBSearchResult) {
+        pendingSearch = searchText
+        if result.chapterIndex == chapterIndex {
+            findNext()
+        } else {
+            selectChapter(result.chapterIndex)
+        }
+    }
+
+    func highlightSelection() async {
+        let script = """
+        (() => {
+          const selection = window.getSelection();
+          const text = selection ? selection.toString().trim() : '';
+          if (!text || selection.rangeCount === 0) return '';
+          const range = selection.getRangeAt(0);
+          const mark = document.createElement('mark');
+          mark.style.backgroundColor = '#ffd84d';
+          mark.style.color = 'inherit';
+          try { range.surroundContents(mark); } catch (_) { return ''; }
+          selection.removeAllRanges();
+          return text;
+        })()
+        """
+        guard let quote = try? await webView.evaluateJavaScript(script) as? String,
+              !quote.isEmpty,
+              chapters.indices.contains(chapterIndex) else {
+            errorMessage = "Select text in the chapter before highlighting."
+            return
+        }
+        let chapter = chapters[chapterIndex]
+        annotations.append(EPUBAnnotation(
+            id: UUID(),
+            chapterID: chapter.id,
+            chapterTitle: chapter.title,
+            quote: quote,
+            note: "",
+            created: Date()
+        ))
+        persistAnnotations()
+    }
+
+    func addChapterNote() {
+        let note = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !note.isEmpty, chapters.indices.contains(chapterIndex) else { return }
+        let chapter = chapters[chapterIndex]
+        annotations.append(EPUBAnnotation(
+            id: UUID(),
+            chapterID: chapter.id,
+            chapterTitle: chapter.title,
+            quote: "",
+            note: note,
+            created: Date()
+        ))
+        noteText = ""
+        persistAnnotations()
+    }
+
+    func deleteAnnotation(_ annotation: EPUBAnnotation) {
+        annotations.removeAll { $0.id == annotation.id }
+        persistAnnotations()
+        showCurrentChapter()
+    }
+
+    func go(to annotation: EPUBAnnotation) {
+        guard let index = chapters.firstIndex(where: { $0.id == annotation.chapterID }) else { return }
+        selectChapter(index)
+    }
+
+    func savePosition(completion: (() -> Void)? = nil) {
+        guard bookID != nil else { completion?(); return }
+        webView.evaluateJavaScript("window.scrollY") { [weak self] result, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let scroll = (result as? NSNumber)?.doubleValue ?? 0
+                UserDefaults.standard.set(self.chapterIndex, forKey: self.chapterKey)
+                UserDefaults.standard.set(scroll, forKey: self.scrollKey)
+                completion?()
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        applyAppearance()
+        applySavedHighlights()
+        let scroll = pendingScrollY
+        pendingScrollY = 0
+        if scroll > 0 { webView.evaluateJavaScript("window.scrollTo(0, \(scroll))") }
+        if let query = pendingSearch {
+            pendingSearch = nil
+            let configuration = WKFindConfiguration()
+            configuration.wraps = true
+            Task { _ = try? await webView.find(query, configuration: configuration) }
+        }
+    }
+
+    private func showCurrentChapter() {
+        guard chapters.indices.contains(chapterIndex) else { return }
+        let chapter = chapters[chapterIndex]
+        webView.loadFileURL(chapter.fileURL, allowingReadAccessTo: chapter.readAccessURL)
+    }
+
+    private func applyAppearance() {
+        let script = """
+        document.documentElement.style.background='\(theme.background)';
+        document.body.style.background='\(theme.background)';
+        document.body.style.color='\(theme.foreground)';
+        document.body.style.fontSize='\(fontSize)px';
+        document.body.style.lineHeight='1.65';
+        document.body.style.maxWidth='760px';
+        document.body.style.margin='0 auto';
+        document.body.style.padding='48px 56px 96px';
+        document.body.style.boxSizing='border-box';
+        Array.from(document.querySelectorAll('img,svg')).forEach(e => e.style.maxWidth='100%');
+        """
+        webView.evaluateJavaScript(script)
+    }
+
+    private func applySavedHighlights() {
+        guard chapters.indices.contains(chapterIndex) else { return }
+        let quotes = annotations
+            .filter { $0.chapterID == chapters[chapterIndex].id && !$0.quote.isEmpty }
+            .map(\.quote)
+        guard !quotes.isEmpty,
+              let data = try? JSONEncoder().encode(quotes),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let script = """
+        (() => {
+          const quotes = \(json);
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+          quotes.forEach(quote => {
+            for (const node of nodes) {
+              if (!node.parentElement || node.parentElement.tagName === 'MARK') continue;
+              const index = node.nodeValue.indexOf(quote);
+              if (index < 0) continue;
+              const range = document.createRange();
+              range.setStart(node, index); range.setEnd(node, index + quote.length);
+              const mark = document.createElement('mark');
+              mark.style.backgroundColor = '#ffd84d'; mark.style.color = 'inherit';
+              try { range.surroundContents(mark); } catch (_) {}
+              break;
+            }
+          });
+        })()
+        """
+        webView.evaluateJavaScript(script)
+    }
+
+    private func loadAnnotations() {
+        guard let data = UserDefaults.standard.data(forKey: annotationsKey),
+              let saved = try? JSONDecoder().decode([EPUBAnnotation].self, from: data) else {
+            annotations = []
+            return
+        }
+        annotations = saved
+    }
+
+    private func persistAnnotations() {
+        guard let data = try? JSONEncoder().encode(annotations) else { return }
+        UserDefaults.standard.set(data, forKey: annotationsKey)
+    }
+
+    private var chapterKey: String { "epub.position.chapter.\(bookID?.uuidString ?? "unknown")" }
+    private var scrollKey: String { "epub.position.scroll.\(bookID?.uuidString ?? "unknown")" }
+    private var annotationsKey: String { "epub.annotations.\(bookID?.uuidString ?? "unknown")" }
+}
+
+struct EPUBReaderView: View {
+    let book: Book
+    @Bindable var session: EPUBReaderSession
+    let showNotebook: Bool
+    let closeNotebook: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button("Back", systemImage: "chevron.backward") { session.goBack() }
+                    .disabled(!session.canGoBack)
+                    .help("Return to the previous reading location")
+                Button("Forward", systemImage: "chevron.forward") { session.goForward() }
+                    .disabled(!session.canGoForward)
+                Button("Previous chapter", systemImage: "chevron.left") { session.previousChapter() }
+                    .disabled(session.chapterIndex == 0)
+                Menu {
+                    ForEach(Array(session.chapters.enumerated()), id: \.element.id) { index, chapter in
+                        Button(chapter.title) { session.selectChapter(index) }
+                    }
+                } label: {
+                    Text(session.chapters.indices.contains(session.chapterIndex) ? session.chapters[session.chapterIndex].title : "Contents")
+                        .lineLimit(1)
+                        .frame(maxWidth: 260, alignment: .leading)
+                }
+                .disabled(session.chapters.isEmpty)
+                Button("Next chapter", systemImage: "chevron.right") { session.nextChapter() }
+                    .disabled(session.chapterIndex + 1 >= session.chapters.count)
+                Divider().frame(height: 18)
+                Button("Smaller text", systemImage: "textformat.size.smaller") { session.changeFont(by: -1) }
+                Text("\(session.fontSize) pt").font(.caption.monospacedDigit()).frame(minWidth: 36)
+                Button("Larger text", systemImage: "textformat.size.larger") { session.changeFont(by: 1) }
+                Menu {
+                    ForEach(EPUBTheme.allCases) { theme in
+                        Button(theme.rawValue) { session.setTheme(theme) }
+                    }
+                } label: { Label("Reading theme", systemImage: "circle.lefthalf.filled") }
+                if !session.chapters.isEmpty {
+                    Slider(
+                        value: Binding(
+                            get: { Double(session.chapterIndex) },
+                            set: { session.selectChapter(Int($0.rounded())) }
+                        ),
+                        in: 0...Double(max(session.chapters.count - 1, 1)),
+                        step: 1
+                    )
+                    .frame(width: 110)
+                    .help("Reading progress")
+                    Text(session.progressDescription)
+                        .font(.caption.monospacedDigit())
+                        .frame(minWidth: 34)
+                }
+                Spacer()
+                TextField("Search book", text: $session.searchText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                    .onSubmit { session.searchBook() }
+                Button("Search book", systemImage: "magnifyingglass") { session.searchBook() }
+                    .disabled(session.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if !session.searchResults.isEmpty {
+                    Menu {
+                        ForEach(session.searchResults) { result in
+                            Button {
+                                session.openSearchResult(result)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(result.chapterTitle)
+                                    Text(result.snippet)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("\(session.searchResults.count) results")
+                    }
+                    .labelStyle(.titleOnly)
+                    .fixedSize()
+                }
+                Button("Highlight selection", systemImage: "highlighter") {
+                    Task { await session.highlightSelection() }
+                }
+                .help("Highlight selected EPUB text")
+            }
+            .labelStyle(.iconOnly)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.bar)
+            Divider()
+            HStack(spacing: 0) {
+                ZStack {
+                    EPUBWebView(session: session)
+                    if session.isLoading { ProgressView("Opening EPUB…") }
+                    if let error = session.errorMessage {
+                        ContentUnavailableView("EPUB could not be opened", systemImage: "book.closed", description: Text(error))
+                    }
+                }
+                if showNotebook {
+                    Divider()
+                    EPUBNotebook(session: session, close: closeNotebook)
+                        .frame(width: 280)
+                }
+            }
+        }
+        .task { await session.load(book) }
+        .onDisappear { session.savePosition() }
+    }
+}
+
+private struct EPUBNotebook: View {
+    @Bindable var session: EPUBReaderSession
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("EPUB notebook").font(.title2)
+                Spacer()
+                Button("Close", systemImage: "xmark", action: close)
+                    .labelStyle(.iconOnly)
+            }
+            Text("Highlights and notes are saved for this library item.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextEditor(text: $session.noteText)
+                .frame(height: 80)
+                .border(.secondary.opacity(0.25))
+                .accessibilityLabel("New chapter note")
+            Button("Add chapter note") { session.addChapterNote() }
+                .disabled(session.noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Divider()
+            if session.annotations.isEmpty {
+                Text("Select text and use the highlighter, or add a note for this chapter.")
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(session.annotations) { annotation in
+                        Button { session.go(to: annotation) } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(annotation.chapterTitle).font(.caption).foregroundStyle(.secondary)
+                                if !annotation.quote.isEmpty { Text(annotation.quote).lineLimit(4) }
+                                if !annotation.note.isEmpty { Text(annotation.note).foregroundStyle(.secondary) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Delete", role: .destructive) { session.deleteAnnotation(annotation) }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+    }
+}
+
+private struct EPUBWebView: NSViewRepresentable {
+    let session: EPUBReaderSession
+
+    func makeNSView(context: Context) -> WKWebView { session.webView }
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}

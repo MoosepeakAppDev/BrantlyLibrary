@@ -1,7 +1,10 @@
 import Foundation
 
 enum ReferenceKind: String, Codable, CaseIterable, Identifiable {
+    // Raw values are stored in catalogs; add new cases rather than renaming existing ones.
     case book = "Book", chapter = "Book chapter", article = "Journal article", thesis = "Dissertation", report = "Report"
+    case conference = "Conference paper", preprint = "Preprint", webpage = "Web page"
+    case newspaper = "Newspaper article", magazine = "Magazine article"
     var id: Self { self }
     var ris: String {
         switch self {
@@ -10,8 +13,29 @@ enum ReferenceKind: String, Codable, CaseIterable, Identifiable {
         case .article: "JOUR"
         case .thesis: "THES"
         case .report: "RPRT"
+        case .conference: "CPAPER"
+        case .preprint: "UNPB"
+        case .webpage: "ELEC"
+        case .newspaper: "NEWS"
+        case .magazine: "MGZN"
         }
     }
+    /// Label for the `container` field: where this item was published.
+    var containerLabel: String {
+        switch self {
+        case .article: "Journal"
+        case .chapter: "Book title"
+        case .conference: "Proceedings title"
+        case .preprint: "Repository (e.g. arXiv, SSRN)"
+        case .webpage: "Website name"
+        case .newspaper: "Newspaper"
+        case .magazine: "Magazine"
+        case .report: "Report series"
+        case .book, .thesis: "Series"
+        }
+    }
+    /// Articles, chapters and similar parts are quoted titles inside a larger italic container.
+    var isPartOfContainer: Bool { ![.book, .thesis, .report].contains(self) }
 }
 
 enum ReadingStage: String, Codable, CaseIterable, Identifiable {
@@ -45,6 +69,18 @@ struct ResearchMetadata: Codable, Hashable {
     /// For example "PhD dissertation" or "Master's thesis".
     var thesisType = ""
     var reportNumber = ""
+    /// When an online source was consulted, e.g. "2026-11-05".
+    var accessed = ""
+    /// A stable BibTeX key such as "doe2021transformational"; kept once assigned.
+    var citationKey = ""
+    var pmid = ""
+    var arxivID = ""
+    /// Crossref/Unpaywall results from the most recent article-status check.
+    var retractionNotice = ""
+    var openAccessPDF = ""
+    var statusChecked = ""
+    /// Human-readable provenance for the most recent successful online metadata lookup.
+    var metadataSource = ""
 }
 
 extension ResearchMetadata {
@@ -61,7 +97,11 @@ extension ResearchMetadata {
         limitations = try text(.limitations); interpretation = try text(.interpretation)
         evidencePage = try text(.evidencePage); notes = try text(.notes); issn = try text(.issn)
         url = try text(.url); institution = try text(.institution); thesisType = try text(.thesisType)
-        reportNumber = try text(.reportNumber)
+        reportNumber = try text(.reportNumber); accessed = try text(.accessed)
+        citationKey = try text(.citationKey); pmid = try text(.pmid); arxivID = try text(.arxivID)
+        retractionNotice = try text(.retractionNotice); openAccessPDF = try text(.openAccessPDF)
+        statusChecked = try text(.statusChecked)
+        metadataSource = try text(.metadataSource)
     }
 }
 

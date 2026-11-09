@@ -108,9 +108,15 @@ struct ResearchNotebookView: View {
         }
     }
 
-    /// Markdown keeps the notebook's order. Each passage ends with its full source reference.
+    /// Markdown keeps the notebook's order. Each passage gets an in-text citation, and a
+    /// reference list in the chosen style follows. Numbered styles number sources by first use.
     private func markdown() -> String {
         var lines = ["# \(collection) — research notebook", "", "_Exported \(Date().formatted(date: .long, time: .omitted))_", ""]
+        var cited: [Book] = []
+        for entry in entries {
+            if let book = source(for: entry), !cited.contains(where: { $0.id == book.id }) { cited.append(book) }
+        }
+        let numbers = Dictionary(uniqueKeysWithValues: cited.enumerated().map { ($1.id, $0 + 1) })
         for (index, entry) in entries.enumerated() {
             let book = source(for: entry)
             let title = book?.title ?? "Removed source"
@@ -122,31 +128,14 @@ struct ResearchNotebookView: View {
             }
             if !entry.comment.isEmpty { lines += [entry.comment, ""] }
             if !entry.thoughts.isEmpty { lines += ["**My notes:** " + entry.thoughts, ""] }
-            if let book { lines += ["— " + inTextCitation(book, page: entry.pageLabel), ""] }
+            if let book {
+                lines += ["— " + CitationFormatter.inText([book], style: citationStyle, page: entry.pageLabel, numbers: numbers), ""]
+            }
         }
-        // A reference list of every source quoted, in the chosen style.
-        let cited = CitationFormatter.sortedForBibliography(Array(Set(entries.compactMap { source(for: $0)?.id }))
-            .compactMap { id in library.books.first { $0.id == id } })
         if !cited.isEmpty {
-            lines += ["## References", ""]
-            lines += cited.map { CitationFormatter.markdown($0, style: citationStyle) + "\n" }
+            lines += ["## References", "", CitationFormatter.bibliographyMarkdown(cited, style: citationStyle), ""]
         }
         return lines.joined(separator: "\n")
-    }
-
-    /// A short pointer to the full reference: (Author, Year, p. X) for APA, (Author Year, X) for Chicago.
-    private func inTextCitation(_ book: Book, page: String) -> String {
-        let names = PersonName.parse(book.author).map(\.family)
-        let who: String
-        switch names.count {
-        case 0: who = book.title
-        case 1: who = names[0]
-        case 2: who = names[0] + (citationStyle == .apa ? " & " : " and ") + names[1]
-        default: who = names[0] + " et al."
-        }
-        let year = CitationFormatter.year(book) ?? "n.d."
-        if citationStyle == .apa { return "(\(who), \(year)" + (page.isEmpty ? ")" : ", p. \(page))") }
-        return "(\(who) \(year)" + (page.isEmpty ? ")" : ", \(page))")
     }
 
     private func export() {

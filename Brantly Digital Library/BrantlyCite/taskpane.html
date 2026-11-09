@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Brantly Cite</title>
+    <link rel="stylesheet" href="taskpane.css">
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <script type="module" src="taskpane.js"></script>
+</head>
+<body>
+    <header>
+        <div class="mark">B</div>
+        <div>
+            <h1>Brantly Cite</h1>
+            <p id="connection">Opening in Microsoft Word…</p>
+        </div>
+    </header>
+
+    <main>
+        <p id="status" role="status" aria-live="polite"></p>
+
+        <!-- The document's style stays active; open the menu only to change it. -->
+        <details id="style-picker">
+            <summary>
+                <span class="summary-label">Style</span>
+                <span id="current-style" class="summary-value">Loading…</span>
+                <span id="current-mode" class="badge"></span>
+            </summary>
+            <div class="style-menu">
+                <input id="style-search" type="search" placeholder="Search APA, Chicago, journal name…" aria-label="Search citation styles">
+                <div id="style-list" aria-live="polite"></div>
+                <button id="import-style" type="button">Import CSL style…</button>
+                <input id="style-file" type="file" accept=".csl,.xml,application/xml,text/xml" hidden>
+                <p class="help">Applies to the whole document. Note styles put each citation in a footnote.</p>
+            </div>
+        </details>
+
+        <section>
+            <label for="search">Search library</label>
+            <input id="search" type="search" placeholder="Author, title, year, or key">
+            <div id="results" aria-live="polite"></div>
+            <div class="citation-options">
+                <label for="locator">Page</label>
+                <input id="locator" type="text" placeholder="42–44">
+            </div>
+            <button id="insert-selected" class="primary" type="button">Insert citation</button>
+            <button id="insert-latest" type="button">Insert latest Quick Cite result</button>
+            <button id="edit-citation" type="button">Update page of selected citation</button>
+        </section>
+
+        <section>
+            <h2>Document</h2>
+            <p class="help"><span id="citation-count">0</span> managed citations</p>
+            <button id="refresh" type="button">Update all citations</button>
+            <button id="bibliography" type="button">Insert or update bibliography</button>
+            <label class="checkbox-option"><input id="automatic-bibliography" type="checkbox"> Keep bibliography updated automatically</label>
+            <p class="help">The bibliography is inserted at the cursor the first time.</p>
+        </section>
+
+        <footer class="help">
+            Formatting by <a href="https://github.com/Juris-M/citeproc-js" target="_blank" rel="noopener">citeproc-js</a> (CPAL 1.0).
+            Styles and locales © their authors, from the <a href="https://citationstyles.org" target="_blank" rel="noopener">Citation Style Language</a> project
+            (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA 3.0</a>).
+            Full credits: Brantly Digital Library ▸ Help ▸ Acknowledgements.
+        </footer>
+    </main>
+</body>
+</html>

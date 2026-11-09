@@ -40,10 +40,12 @@ enum RISExporter {
         }
         field("CY", book.publicationPlace)
         switch research.kind {
-        case .article:
+        case .article, .newspaper, .magazine:
             field("T2", research.container)
             field("SN", research.issn)
             field("IS", research.issue)
+        case .conference, .preprint, .webpage:
+            field("T2", research.container)
         case .chapter:
             field("T2", research.container)
             field("SN", book.isbn)
@@ -63,9 +65,10 @@ enum RISExporter {
         if let first = pages.first { field("SP", String(first)) }
         if pages.count == 2 { field("EP", String(pages[1])) }
         // A2 is the RIS secondary author: editors of a book or of a chapter's host volume.
-        if research.kind == .book || research.kind == .chapter {
+        if [.book, .chapter, .conference].contains(research.kind) {
             for editor in PersonName.parse(research.editors) { field("A2", editor.inverted) }
         }
+        field("Y2", research.accessed)
         field("AB", book.description)
         for tag in book.tags { field("KW", tag) }
         lines.append("ER  - ")

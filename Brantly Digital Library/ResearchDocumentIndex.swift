@@ -86,7 +86,7 @@ actor ResearchDocumentIndex {
 
     private func fileHits(_ file: Book, primary: Book, query: String, scope: SearchScope, ocr: Bool) async throws -> [ResearchPassage] {
         let url = URL(fileURLWithPath: file.filePath)
-        guard file.format == .pdf, let pdf = PDFDocument(url: url) else { return [] }
+        guard file.hasFile, file.format == .pdf, let pdf = PDFDocument(url: url) else { return [] }
         var cache = scope.contains(.fullText) && ocr ? loadOCR(for: file, pageCount: pdf.pageCount) : nil
         let cacheCount = cache?.pages.count ?? 0
         var results: [ResearchPassage] = []
@@ -198,7 +198,7 @@ actor ResearchDocumentIndex {
         for (position, book) in books.enumerated() {
             if Task.isCancelled { break }
             await progress(position + 1, books.count)
-            guard let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: book.filePath)) else { continue }
+            guard book.hasFile, let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: book.filePath)) else { continue }
             defer { try? handle.close() }
             var hasher = SHA256()
             while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }

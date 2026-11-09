@@ -88,7 +88,7 @@ extension ResearchDocumentIndex {
         var result: Set<UUID> = []
         for primary in books {
             if Task.isCancelled { break }
-            files: for file in [primary] + primary.alternateDocuments.map({ $0.book(relativeTo: primary) }) where file.format == .pdf {
+            files: for file in [primary] + primary.alternateDocuments.map({ $0.book(relativeTo: primary) }) where file.hasFile && file.format == .pdf {
                 guard let pdf = PDFDocument(url: URL(fileURLWithPath: file.filePath)) else { continue }
                 for index in 0..<pdf.pageCount {
                     if let page = pdf.page(at: index), !Self.annotationGroups(on: page).isEmpty {

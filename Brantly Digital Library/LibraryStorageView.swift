@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 
 @MainActor @Observable
@@ -7,11 +8,86 @@ final class LibraryBrowserState {
     var category: BookCategory?
     var format: BookFormat?
     var tag = ""
-    var sort = "Recently added"
+    var referenceKind: ReferenceKind?
+    var flag: BookFlag?
+    // The shelf's sort is remembered between launches, like a Finder window's.
+    var sort: BookSortKey = BookSortKey(rawValue: UserDefaults.standard.string(forKey: "bookshelfSort") ?? "") ?? .dateAdded {
+        didSet { UserDefaults.standard.set(sort.rawValue, forKey: "bookshelfSort") }
+    }
+    var ascending: Bool = UserDefaults.standard.object(forKey: "bookshelfSortAscending") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(ascending, forKey: "bookshelfSortAscending") }
+    }
     var grid = true
-    var selectedID: UUID?
+    /// Books selected on the shelf; ⌘-click and ⇧-click select several.
+    var selectedIDs: Set<UUID> = []
+    /// The single selected book, for views that show one book's details.
+    var selectedID: UUID? {
+        get { selectedIDs.count == 1 ? selectedIDs.first : nil }
+        set { selectedIDs = newValue.map { [$0] } ?? [] }
+    }
     var editing: Book?
     var removing: Book?
+    /// Several books awaiting confirmation before removal.
+    var removingIDs: Set<UUID>?
+    var cleanupRequest: BookCleanupRequest?
+
+    /// Opens the cleanup tool for the books among `ids`; articles and other works use DOIs instead.
+    func cleanUp(_ ids: Set<UUID>, in books: [Book]) {
+        cleanupRequest = BookCleanupRequest(mode: .library, books: books.filter { ids.contains($0.id) && $0.research.kind == .book })
+    }
+}
+
+/// What to do with the folder chosen in a library folder picker.
+enum LibraryFolderAction {
+    case open, copy, create
+
+    var progressLabel: String {
+        switch self {
+        case .open: "Opening library…"
+        case .copy: "Copying library…"
+        case .create: "Creating library…"
+        }
+    }
+}
+
+/// Asks for a folder and opens, copies, or creates a library there.
+/// Shared by Library storage and the recovery screen shown when a library cannot be loaded.
+@MainActor
+enum LibraryFolderPicker {
+    /// A standard Open panel that can create folders, worded for the action.
+    static func chooseFolder(for action: LibraryFolderAction) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        switch action {
+        case .open:
+            panel.prompt = "Open Library"
+            panel.message = "Choose the folder that contains your library’s catalog.json."
+        case .create:
+            panel.prompt = "Create Library"
+            panel.message = "Choose a folder for the new library, or click New Folder to make one. It must not already contain a library."
+        case .copy:
+            panel.prompt = "Copy Library"
+            panel.message = "Choose an empty folder, or click New Folder to make one."
+        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// Runs the action on the chosen folder and returns a confirmation for the user.
+    static func perform(_ action: LibraryFolderAction, at root: URL, library: LibraryManager, readers: ReaderWorkspace) throws -> String {
+        switch action {
+        case .open: try library.openLibrary(at: root)
+        case .copy: try library.copyLibrary(to: root)
+        case .create: try library.createLibrary(at: root)
+        }
+        readers.closeAll()
+        readers.browser.selectedIDs = []
+        return action == .create
+            ? "New library ready in “\(root.lastPathComponent)”. Add books with the + button."
+            : "Library ready. Your sync provider manages upload and download status."
+    }
 }
 
 struct LibraryStorageView: View {
@@ -19,29 +95,28 @@ struct LibraryStorageView: View {
     @Environment(FileImporter.self) private var importer
     @Environment(ReaderWorkspace.self) private var readers
     @Environment(\.dismiss) private var dismiss
-    @State private var chooseFolder = false
-    @State private var copying = false
+    @State private var working: LibraryFolderAction?
     @State private var message: String?
-    @State private var working = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Text("Library storage").font(.title2)
                 Spacer()
-                Button("Done") { dismiss() }.disabled(working)
+                Button("Done") { dismiss() }.disabled(working != nil)
             }
             Text(library.directory.path).font(.callout).textSelection(.enabled)
-            Text("Choose a folder synced by the Nextcloud desktop client. Keep the entire library downloaded on each Mac.")
-            Button("Open library folder…") {
-                copying = false
-                chooseFolder = true
-            }
-            Button("Copy current library to folder…") {
-                copying = true
-                chooseFolder = true
-            }
+            Text("Choose a folder in iCloud Drive, Nextcloud, Dropbox, or another desktop-synced location. Keep the entire library downloaded on each Mac.")
+            Button("Open library folder…") { choose(.open) }
+            Button("New empty library…") { choose(.create) }
+            Text("Creates a library in a folder that does not already contain one. Your current library stays intact.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Copy current library to folder…") { choose(.copy) }
+                .disabled(!library.isAvailable)
             Text("Copy requires an empty folder and includes your books, covers, metadata, and saved PDF annotations. Your original library stays intact.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Use library stored on this Mac") { useLibraryOnThisMac() }
+            Text("Opens the library kept in the app’s own storage, creating an empty one if there is none.")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
             Button("Reload catalog from disk") {
@@ -50,31 +125,101 @@ struct LibraryStorageView: View {
                 library.reload()
                 message = library.errorMessage ?? "Catalog reloaded."
             }
-            Text("Use one computer at a time for changes and wait for Nextcloud to finish syncing before switching. File sync cannot lock edits across computers. Catalog snapshots are kept in History; conflicting copies require manual reconciliation.")
+            .disabled(!library.isAvailable)
+            Text("Multiple Macs can contribute changes. The app coordinates writes and merges independent edits by record. If two Macs edit the same record before syncing, both versions are retained and the additional one is marked as a conflict. Catalog snapshots are kept in History.")
                 .font(.callout).foregroundStyle(.secondary)
-            if working { ProgressView("Copying library…") }
+            Divider()
+            Button("Re-suggest automatic categories") {
+                let changed = library.resuggestAutomaticCategories()
+                message = library.errorMessage ?? (changed == 0
+                    ? "Every automatic category is already up to date."
+                    : "Updated the category of \(changed) item\(changed == 1 ? "" : "s").")
+            }
+            .disabled(!library.isAvailable)
+            Text("Reassigns categories and genres from each record’s subjects, publisher, ISBN, and identifiers. Records with no supporting metadata become Uncategorized. Categories and genres you chose yourself are kept.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let working { ProgressView(working.progressLabel) }
             if let message { Text(message).foregroundStyle(.secondary) }
         }
         .padding(24)
         .frame(width: 520)
-        .disabled(importer.isImporting || working)
-        .fileImporter(isPresented: $chooseFolder, allowedContentTypes: [.folder]) { result in
-            do {
-                let root = try result.get()
-                working = true
-                // Let the progress indicator render before file work starts.
-                Task { @MainActor in
-                    await Task.yield()
-                    defer { working = false }
+        .disabled(importer.isImporting || working != nil)
+    }
+
+    private func choose(_ action: LibraryFolderAction) {
+        guard let root = LibraryFolderPicker.chooseFolder(for: action) else { return }
+        working = action
+        // Let the progress indicator render before file work starts.
+        Task { @MainActor in
+            await Task.yield()
+            defer { working = nil }
+            do { message = try LibraryFolderPicker.perform(action, at: root, library: library, readers: readers) }
+            catch { message = error.localizedDescription }
+        }
+    }
+
+    private func useLibraryOnThisMac() {
+        do {
+            try library.useLibraryOnThisMac()
+            readers.closeAll()
+            readers.browser.selectedIDs = []
+            message = "Using the library stored on this Mac."
+        } catch { message = error.localizedDescription }
+    }
+}
+
+/// Shown in place of the library when it cannot be loaded, for example after its folder was
+/// deleted or the app was reinstalled, so there is always a way to continue.
+struct LibraryRecoveryView: View {
+    @Environment(LibraryManager.self) private var library
+    @Environment(ReaderWorkspace.self) private var readers
+    @State private var working: LibraryFolderAction?
+    @State private var message: String?
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "books.vertical.circle")
+                .font(.system(size: 56))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("Your library could not be opened").font(.title2.bold())
+            Text("The folder it was stored in may have been moved, deleted, or not yet downloaded. Open it again if it still exists, or start a new library.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 460)
+            Text(library.directory.path)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            VStack(spacing: 10) {
+                Button("Open Existing Library…") { choose(.open) }
+                    .buttonStyle(.borderedProminent)
+                Button("Create New Library in Folder…") { choose(.create) }
+                Button("Start a Library on This Mac") {
                     do {
-                        if copying { try library.copyLibrary(to: root) }
-                        else { try library.openLibrary(at: root) }
+                        try library.useLibraryOnThisMac()
                         readers.closeAll()
-                        readers.browser.selectedID = nil
-                        message = "Library ready. Nextcloud manages upload and download status."
                     } catch { message = error.localizedDescription }
                 }
-            } catch { message = error.localizedDescription }
+            }
+            .controlSize(.large)
+            .disabled(working != nil)
+            if let working { ProgressView(working.progressLabel) }
+            if let message { Text(message).foregroundStyle(.red).frame(maxWidth: 460) }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func choose(_ action: LibraryFolderAction) {
+        guard let root = LibraryFolderPicker.chooseFolder(for: action) else { return }
+        working = action
+        Task { @MainActor in
+            await Task.yield()
+            defer { working = nil }
+            // On success the library loads and this screen is replaced by it.
+            do { _ = try LibraryFolderPicker.perform(action, at: root, library: library, readers: readers) }
+            catch { message = error.localizedDescription }
         }
     }
 }

@@ -1,0 +1,24 @@
+{
+  "name": "brantly-word-add-in",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/",
+    "export-app-resources": "node scripts/export-app-resources.mjs",
+    "export-notices": "node scripts/export-notices.mjs",
+    "install-service": "node scripts/service.mjs install",
+    "uninstall-service": "node scripts/service.mjs uninstall",
+    "restart-service": "node scripts/service.mjs restart"
+  },
+  "config": {
+    "cache": ".npm-cache"
+  },
+  "dependencies": {
+    "citeproc": "^2.4.63",
+    "citeproc-plus": "^2.0.4",
+    "express": "^5.1.0",
+    "office-addin-dev-certs": "^3.0.1"
+  }
+}

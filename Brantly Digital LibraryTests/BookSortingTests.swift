@@ -1,0 +1,56 @@
+import Foundation
+import Testing
+@testable import Brantly_Digital_Library
+
+@Suite("Bookshelf sorting")
+struct BookSortingTests {
+    private func book(_ title: String, author: String = "Doe, Jane", configure: (inout Book) -> Void = { _ in }) -> Book {
+        var book = Book(title: title, author: author, format: .pdf, filePath: "/tmp/\(title).pdf", fileSize: 1, addedDate: Date(timeIntervalSince1970: 0))
+        configure(&book)
+        return book
+    }
+
+    @Test func namesSortNaturallyInBothDirections() {
+        let books = [book("Chapter 10"), book("chapter 2"), book("Appendix")]
+        #expect(BookSorter.sorted(books, by: .name, ascending: true).map(\.title) == ["Appendix", "chapter 2", "Chapter 10"])
+        #expect(BookSorter.sorted(books, by: .name, ascending: false).map(\.title) == ["Chapter 10", "chapter 2", "Appendix"])
+    }
+
+    @Test func missingValuesStayLastInEitherDirection() {
+        let read = book("Read") { $0.lastOpenDate = Date(timeIntervalSince1970: 100) }
+        let recent = book("Recent") { $0.lastOpenDate = Date(timeIntervalSince1970: 200) }
+        let never = book("Never")
+        #expect(BookSorter.sorted([never, read, recent], by: .lastRead, ascending: false).map(\.title) == ["Recent", "Read", "Never"])
+        #expect(BookSorter.sorted([never, read, recent], by: .lastRead, ascending: true).map(\.title) == ["Read", "Recent", "Never"])
+    }
+
+    @Test func publicationDatesCompareAcrossFormats() {
+        let year = book("Year") { $0.publicationDateText = "2021" }
+        let month = book("Month") { $0.publicationDateText = "2021-03" }
+        let older = book("Older") { $0.publicationDateText = "March 1999" }
+        #expect(BookSorter.sorted([year, older, month], by: .publicationDate, ascending: true).map(\.title) == ["Older", "Year", "Month"])
+        #expect(BookSorter.publicationSortText(month) == "2021-03-00")
+    }
+
+    @Test func authorSortUsesFirstFamilyNameAndUnknownLast() {
+        let books = [book("A", author: "Zimmer, Al"), book("B", author: "Unknown author"), book("C", author: "Adams, Zoe; Young, X")]
+        #expect(BookSorter.sorted(books, by: .author, ascending: true).map(\.title) == ["C", "A", "B"])
+    }
+
+    @Test func sizeTypeAndModifiedDate() {
+        let small = book("Small") { $0.fileSize = 10 }
+        let large = book("Large") { $0.fileSize = 5_000 }
+        #expect(BookSorter.sorted([small, large], by: .size, ascending: false).map(\.title) == ["Large", "Small"])
+        let article = book("Article") { $0.research.kind = .article }
+        let report = book("Report") { $0.research.kind = .report }
+        #expect(BookSorter.sorted([report, article], by: .type, ascending: true).map(\.title) == ["Article", "Report"])
+        let modified = [small.id: Date(timeIntervalSince1970: 50), large.id: Date(timeIntervalSince1970: 10)]
+        #expect(BookSorter.sorted([large, small], by: .dateModified, ascending: false, modified: modified).map(\.title) == ["Small", "Large"])
+    }
+
+    @Test func columnComparatorFollowsSortDirection() {
+        let a = book("Alpha"), b = book("Beta")
+        #expect(BookColumnComparator(.name, order: .forward).compare(a, b) == .orderedAscending)
+        #expect(BookColumnComparator(.name, order: .reverse).compare(a, b) == .orderedDescending)
+    }
+}

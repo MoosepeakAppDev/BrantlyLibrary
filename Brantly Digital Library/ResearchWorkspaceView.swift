@@ -5,6 +5,7 @@ struct ResearchWorkspaceView: View {
     @Environment(LibraryManager.self) private var library
     @Environment(ReaderWorkspace.self) private var readers
     @Environment(\.dismiss) private var dismiss
+    var close: (() -> Void)?
     @State private var project = ""
     @State private var smart = "All sources"
     @State private var query = ""
@@ -21,6 +22,10 @@ struct ResearchWorkspaceView: View {
     @State private var showCollectionDetails = false
     @State private var confirmDeleteCollection = false
     @State private var ruleSet = SmartRuleSet()
+    /// A reference-only record the user tried to open; offers to attach a file.
+    @State private var attaching: Book?
+    /// Sources whose metadata is being retrieved online.
+    @State private var retrieving: [Book]?
     @State private var showDuplicates = false
     @State private var confirmRemove = false
     @State private var showRules = false
@@ -89,9 +94,15 @@ struct ResearchWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            HStack {
+            HStack(spacing: 12) {
                 Text("Research workspace").font(.title2.bold())
                 Spacer()
+                Button("Done") {
+                    if let close { close() } else { dismiss() }
+                }
+                .fixedSize()
+            }
+            HStack(spacing: 10) {
                 Menu("Export \(exportSources.count) sources") {
                     Section("Copy bibliography") {
                         ForEach(CitationStyle.allCases) { style in
@@ -99,14 +110,24 @@ struct ResearchWorkspaceView: View {
                         }
                     }
                     Button("RIS…") { RISExporter.export(exportSources) { library.errorMessage = $0 } }
-                    Button("BibTeX…") { ResearchUtilities.exportBibTeX(exportSources) { library.errorMessage = $0 } }
+                    Button("BibTeX…") {
+                        // Keys are stored first so later exports reuse them.
+                        ResearchUtilities.exportBibTeX(library.assignCitationKeys(exportSources)) { library.errorMessage = $0 }
+                    }
                     Button("Evidence matrix (CSV)…") { ResearchUtilities.exportMatrix(exportSources) { library.errorMessage = $0 } }
-                }.disabled(exportSources.isEmpty)
+                }
+                .disabled(exportSources.isEmpty)
+                .fixedSize()
                 Button("Review duplicates…") { showDuplicates = true }
-                Button("Merge selected…") { showMerge = true }.disabled(chosen.count < 2)
-                Button("Done") { dismiss() }
+                    .fixedSize()
+                Button("Merge selected…") { showMerge = true }
+                    .disabled(chosen.count < 2)
+                    .fixedSize()
+                Spacer(minLength: 0)
             }
-            HStack {
+            HStack(spacing: 10) {
+                Text("Collection")
+                    .fixedSize()
                 Picker("Collection", selection: $project) {
                     Text("All collections").tag("")
                     ForEach(CollectionKind.allCases) { kind in
@@ -118,6 +139,8 @@ struct ResearchWorkspaceView: View {
                         }
                     }
                 }
+                .labelsHidden()
+                .frame(minWidth: 170, idealWidth: 220, maxWidth: 260)
                 Menu {
                     Button("New collection…") { showNewCollection = true }
                     if !project.isEmpty {
@@ -126,11 +149,18 @@ struct ResearchWorkspaceView: View {
                     }
                 } label: { Label("Manage collections", systemImage: "folder.badge.gearshape") }
                 .fixedSize()
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 10) {
+                Text("Smart collection")
+                    .fixedSize()
                 Picker("Smart collection", selection: $smart) {
                     ForEach(["All sources", "Unread", "Unfiled", "Missing DOI", "Has research notes", "Possible duplicates"], id: \.self) {
                         Text($0).tag($0)
                     }
                 }
+                .labelsHidden()
+                .frame(minWidth: 150, idealWidth: 190, maxWidth: 220)
                 Menu("Saved searches") {
                     ForEach(library.smartCollections) { collection in
                         Menu(collection.name) {
@@ -140,13 +170,15 @@ struct ResearchWorkspaceView: View {
                     }
                     Button("Save current filters…") { showSaveSmart = true }
                 }
+                .fixedSize()
                 Button(ruleSet.isEmpty ? "Rules…" : "Rules (\(ruleSet.rules.count))…", systemImage: "line.3.horizontal.decrease.circle") {
                     showRules = true
                 }
                 .fixedSize()
-                TextField("Search metadata and research notes", text: $query)
-                    .textFieldStyle(.roundedBorder)
+                Spacer(minLength: 0)
             }
+            TextField("Search metadata and research notes", text: $query)
+                .textFieldStyle(.roundedBorder)
             if !ruleSet.isEmpty {
                 HStack {
                     Image(systemName: "line.3.horizontal.decrease.circle.fill").foregroundStyle(.teal)
@@ -166,9 +198,7 @@ struct ResearchWorkspaceView: View {
                 Spacer()
                 Text("Select rows with Command-click to organize or export a group.").font(.caption).foregroundStyle(.secondary)
             }
-            Picker("View", selection: $mode) {
-                ForEach(["Table", "Shelves", "Board", "Evidence", "Notebook", "Search everything"], id: \.self) { Text($0).tag($0) }
-            }.pickerStyle(.segmented)
+            ResearchModePicker(selection: $mode)
             if mode == "Table" {
                 sourceTable
             } else if mode == "Shelves" {
@@ -221,6 +251,8 @@ struct ResearchWorkspaceView: View {
                     updateChosen { if !$0.tags.contains(name) { $0.tags.append(name) } }
                 }.disabled(chosen.isEmpty || tagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Menu("Batch") {
+                    Button("Retrieve Metadata…") { retrieving = chosen }
+                    Divider()
                     Menu("Remove tag") {
                         ForEach(Array(Set(chosen.flatMap(\.tags))).sorted(), id: \.self) { tag in
                             Button(tag) { updateChosen { $0.tags.removeAll { $0 == tag } } }
@@ -259,7 +291,7 @@ struct ResearchWorkspaceView: View {
             if let error = library.errorMessage { Text(error).foregroundStyle(.red).textSelection(.enabled) }
         }
         .padding(20)
-        .frame(minWidth: 900, idealWidth: 1200, minHeight: 650, idealHeight: 800)
+        .frame(minWidth: 600, idealWidth: 760, minHeight: 650, idealHeight: 800)
         .alert("Save smart collection", isPresented: $showSaveSmart) {
             TextField("Name", text: $smartName)
             Button("Cancel", role: .cancel) {}
@@ -272,6 +304,20 @@ struct ResearchWorkspaceView: View {
             }
         } message: { Text("Saves the current collection, metadata search, preset filter, and rules. Results update as your library changes.") }
         .sheet(isPresented: $showRules) { SmartRulesEditor(ruleSet: $ruleSet) }
+        .sheet(isPresented: Binding(get: { retrieving != nil }, set: { if !$0 { retrieving = nil } })) {
+            RetrieveMetadataView(books: retrieving ?? [])
+        }
+        .fileImporter(isPresented: Binding(get: { attaching != nil }, set: { if !$0 { attaching = nil } }),
+                      allowedContentTypes: FileImporter.contentTypes) { result in
+            guard let target = attaching else { return }
+            attaching = nil
+            guard case .success(let url) = result else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do { try library.attachFile(url, to: target.id) }
+            catch { library.errorMessage = "Could not attach the file: \(error.localizedDescription)" }
+        }
+        .fileDialogMessage(Text("“\(attaching?.title ?? "")” is a reference without a file. Choose a PDF or e-book to attach."))
         .sheet(isPresented: $showDuplicates) { DuplicateReviewView() }
         .confirmationDialog("Remove \(chosen.count) sources from your library?", isPresented: $confirmRemove) {
             Button("Remove \(chosen.count) sources", role: .destructive) {
@@ -339,7 +385,9 @@ struct ResearchWorkspaceView: View {
                             if $0 { selected.insert(book.id) } else { selected.remove(book.id) }
                         }))
                         Button("Notes & evidence") { editing = book }
-                    }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .padding(14)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
         }
@@ -369,14 +417,14 @@ struct ResearchWorkspaceView: View {
                                                 }
                                                 Button("Notes & evidence") { editing = book }
                                             }
-                                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                                             .background(.background, in: RoundedRectangle(cornerRadius: 8))
                                             .draggable(book.id.uuidString)
                                         }
                                     }
                                 }
                             }
-                            .padding(12).frame(width: 220).frame(maxHeight: .infinity)
+                            .padding(16).frame(width: 228).frame(maxHeight: .infinity)
                             .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                             .dropDestination(for: String.self) { ids, _ in
                                 let valid = ids.compactMap(UUID.init(uuidString:))
@@ -417,6 +465,16 @@ struct ResearchWorkspaceView: View {
     }
 
     private func open(_ book: Book, page: Int? = nil) {
+        guard book.hasFile else {
+            attaching = book
+            return
+        }
+        // Record Last Read for the bookshelf sort; alternate versions update their primary record.
+        if let primary = library.books.first(where: { $0.id == book.id || $0.alternateDocuments.contains { $0.id == book.id } }) {
+            var opened = primary
+            opened.lastOpenDate = Date()
+            library.updateBooks([opened])
+        }
         readers.dock(book)
         if let page, let session = readers.dockedSession {
             session.load(book)
@@ -429,6 +487,38 @@ struct ResearchWorkspaceView: View {
     private func open(file id: UUID, page: Int?) {
         let allFiles = library.books.flatMap { book in [book] + book.alternateDocuments.map { $0.book(relativeTo: book) } }
         if let book = allFiles.first(where: { $0.id == id }) { open(book, page: page) }
+    }
+}
+
+private struct ResearchModePicker: View {
+    @Binding var selection: String
+    private let modes = ["Table", "Shelves", "Board", "Evidence", "Notebook", "Search everything"]
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 110), spacing: 8), count: 3)
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(modes, id: \.self) { mode in
+                Button {
+                    selection = mode
+                } label: {
+                    Text(mode)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(selection == mode ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.08))
+                .foregroundStyle(selection == mode ? Color.accentColor : Color.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(selection == mode ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.15))
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Research workspace view")
     }
 }
 
@@ -445,7 +535,7 @@ struct ResearchCover: View {
         .accessibilityLabel("Open \(book.title)")
         .task(id: book.id) {
             image = book.coverData.flatMap(NSImage.init(data:))
-            if image == nil, book.format == .pdf {
+            if image == nil, book.hasFile, book.format == .pdf {
                 image = PDFDocument(url: URL(fileURLWithPath: book.filePath))?.page(at: 0)?
                     .thumbnail(of: CGSize(width: 220, height: 290), for: .cropBox)
             }

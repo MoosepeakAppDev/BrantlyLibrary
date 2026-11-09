@@ -4,6 +4,28 @@ import Testing
 
 @Suite("Citation formatting")
 struct CitationFormatterTests {
+    @Test func wordContentControlTagRoundTripsRefreshMetadata() throws {
+        let sourceIDs = [UUID(), UUID()]
+        let payload = WordCitationPayload(
+            kind: .citation,
+            sourceIDs: sourceIDs,
+            style: CitationStyle.apa.rawValue,
+            locator: "42–44",
+            renderedText: "(Smith, 2024, pp. 42–44)"
+        )
+
+        let tag = try #require(payload.contentControlTag)
+        let decoded = try #require(WordCitationPayload.decodeContentControlTag(tag))
+        #expect(decoded.sourceIDs == sourceIDs)
+        #expect(decoded.style == CitationStyle.apa.rawValue)
+        #expect(decoded.locator == "42–44")
+        #expect(decoded.renderedText.isEmpty)
+    }
+
+    @Test func unrelatedWordContentControlIsIgnored() {
+        #expect(WordCitationPayload.decodeContentControlTag("customer-address") == nil)
+    }
+
     private func book(_ kind: ReferenceKind, _ title: String, author: String, configure: (inout Book) -> Void = { _ in }) -> Book {
         var book = Book(title: title, author: author, format: .pdf, filePath: "/tmp/x.pdf", fileSize: 1, addedDate: Date())
         book.research.kind = kind

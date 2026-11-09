@@ -9,6 +9,7 @@ import Vision
 struct ExtractedMetadata: Sendable {
     var title: String?
     var author: String?
+    var editors: String?
     var publicationDate: String?
     var publisher: String?
     var isbn: String?
@@ -16,11 +17,23 @@ struct ExtractedMetadata: Sendable {
     var publicationPlace: String?
     var copyrightYear: String?
     var lookupMessage: String?
+    var edition: String?
+    var series: String?
+    var summary: String?
+    var keywords: [String]?
+    var classifications: [String]?
+    var suggestedCategory: BookCategory?
+
+    nonisolated var hasCoreCatalogGaps: Bool {
+        title == nil || (author == nil && editors == nil) || publisher == nil
+            || publicationDate == nil || publicationPlace == nil
+    }
 
     nonisolated func fillingGaps(from fallback: ExtractedMetadata) -> ExtractedMetadata {
         var result = self
         result.title = result.title ?? fallback.title
         result.author = result.author ?? fallback.author
+        result.editors = result.editors ?? fallback.editors
         result.publicationDate = result.publicationDate ?? fallback.publicationDate
         result.publisher = result.publisher ?? fallback.publisher
         result.isbn = result.isbn ?? fallback.isbn
@@ -28,21 +41,93 @@ struct ExtractedMetadata: Sendable {
         result.publicationPlace = result.publicationPlace ?? fallback.publicationPlace
         result.copyrightYear = result.copyrightYear ?? fallback.copyrightYear
         result.lookupMessage = result.lookupMessage ?? fallback.lookupMessage
+        result.edition = result.edition ?? fallback.edition
+        result.series = result.series ?? fallback.series
+        result.summary = result.summary ?? fallback.summary
+        result.keywords = Self.mergedValues(result.keywords, fallback.keywords)
+        result.classifications = Self.mergedValues(result.classifications, fallback.classifications)
+        result.suggestedCategory = result.suggestedCategory ?? fallback.suggestedCategory
         return result
     }
 
-    func applying(to book: Book) -> Book {
+    func applying(to book: Book, applyCategorySuggestion: Bool = false) -> Book {
         var result = book
         if let title { result.title = title }
         if let author { result.author = author }
+        if let editors { result.research.editors = editors }
         if let publicationDate { result.publicationDateText = publicationDate }
         if let publisher { result.publisher = publisher }
         if let isbn { result.isbn = isbn }
         if let coverData { result.coverData = coverData }
         if let publicationPlace { result.publicationPlace = publicationPlace }
         if let copyrightYear { result.copyrightYear = copyrightYear }
+        if let edition { result.research.edition = edition }
+        if let series { result.series = series }
+        if let summary { result.description = summary }
+        if let keywords { result.tags = Self.mergedValues(result.tags, keywords) ?? result.tags }
+        if applyCategorySuggestion {
+            result = BookCategorySuggester.applySuggestions(
+                to: result, classifications: classifications ?? [], catalogHint: suggestedCategory
+            )
+        }
         return result
     }
+
+    /// Reconciles two catalog records without losing subtitles or additional contributors.
+    nonisolated func mergingCatalogRecord(_ other: ExtractedMetadata) -> ExtractedMetadata {
+        var result = self.fillingGaps(from: other)
+        result.title = Self.preferredTitle(title, other.title)
+        result.author = Self.mergedNames(author, other.author)
+        result.editors = Self.mergedNames(editors, other.editors)
+        if result.editors != nil {
+            // Catalogs commonly put an edited volume's editors in their generic creator/author array.
+            // Once the edition itself identifies an editor, keep the complete creator list together as editors.
+            result.editors = Self.mergedNames(result.editors, result.author)
+            result.author = nil
+        }
+        result.suggestedCategory = BookCategorySuggester.suggest(
+            subjects: result.keywords ?? [], classifications: result.classifications ?? [],
+            title: result.title, summary: result.summary, publisher: result.publisher,
+            isbn: result.isbn, series: result.series
+        ) ?? result.suggestedCategory
+        return result
+    }
+
+    nonisolated private static func preferredTitle(_ first: String?, _ second: String?) -> String? {
+        guard let first = BookMetadataService.clean(first) else { return BookMetadataService.clean(second) }
+        guard let second = BookMetadataService.clean(second) else { return first }
+        let plainFirst = first.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let plainSecond = second.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        if plainSecond.hasPrefix(plainFirst), second.count > first.count { return second }
+        if plainFirst.hasPrefix(plainSecond), first.count > second.count { return first }
+        return first.count >= second.count ? first : second
+    }
+
+    nonisolated private static func mergedNames(_ first: String?, _ second: String?) -> String? {
+        let people = [first, second].compactMap { $0 }.flatMap {
+            $0.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        var seen: Set<String> = []
+        let unique = people.filter { person in
+            let folded = person.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            let parts = folded.split(separator: ",", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            // Catalogs vary between full middle names, initials, and omitted middle names.
+            let key = parts.count == 2
+                ? parts[0] + "|" + (parts[1].split(separator: " ").first.map(String.init) ?? "")
+                : folded
+            return seen.insert(key).inserted
+        }
+        return unique.isEmpty ? nil : unique.joined(separator: "; ")
+    }
+
+    nonisolated private static func mergedValues(_ first: [String]?, _ second: [String]?) -> [String]? {
+        var seen: Set<String> = []
+        let unique = ((first ?? []) + (second ?? [])).filter {
+            seen.insert($0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)).inserted
+        }
+        return unique.isEmpty ? nil : unique
+    }
+
 }
 
 enum MetadataError: LocalizedError {
@@ -71,8 +156,10 @@ enum BookMetadataService {
         if let isbn = metadata.isbn {
             do {
                 let online = try await OpenLibraryService().fetchMetadata(isbn: isbn)
-                metadata = metadata.fillingGaps(from: online)
-                metadata.lookupMessage = "ISBN lookup completed; embedded metadata and opening-page details were kept."
+                // ISBN identifies a specific edition, so its catalog record is authoritative.
+                // Preserve local-only details only when the online edition omits them.
+                metadata = online.mergingCatalogRecord(metadata)
+                metadata.lookupMessage = "ISBN lookup completed; the matching edition replaced conflicting embedded metadata."
             } catch {
                 metadata.lookupMessage = "Local details retained. ISBN lookup: \(error.localizedDescription)"
             }
@@ -131,7 +218,7 @@ enum BookMetadataService {
                    let xml = try? XMLDocument(data: data as Data, options: [.nodeLoadExternalEntitiesNever]) {
                     result.title = result.title ?? xml.firstText("//*[local-name()='title']//*[local-name()='li'][1]")
                     let authors = xml.texts("//*[local-name()='creator']//*[local-name()='li']")
-                    if result.author == nil, !authors.isEmpty { result.author = authors.joined(separator: ", ") }
+                    if result.author == nil, !authors.isEmpty { result.author = ReferenceImporter.normalizedNames(authors) }
                     result.publicationDate = xml.firstText("//*[local-name()='date']//*[local-name()='li'][1]")
                         ?? xml.firstText("//*[local-name()='date' and not(*)]")
                     result.publisher = xml.firstText("//*[local-name()='publisher']//*[local-name()='li'][1]")
@@ -139,7 +226,8 @@ enum BookMetadataService {
                 }
             }
         }
-        let openingText = (0..<min(document.pageCount, 2)).compactMap { index -> String? in
+        // Title and copyright/cataloging pages often follow series and half-title pages.
+        let openingText = (0..<min(document.pageCount, 6)).compactMap { index -> String? in
             guard let page = document.page(at: index) else { return nil }
             let text = page.string ?? ""
             // Image-only copyright pages need OCR; use selectable text whenever available.
@@ -197,14 +285,25 @@ enum BookMetadataService {
             publicationDate: unique(captures(#"(?im)^[ \t]*(?:First published|Published|Publication date)[ \t:]*(?:in[ \t]+)?((?:18|19|20)\d{2}(?:-\d{2}(?:-\d{2})?)?)[ \t.]*$"#)),
             publisher: unique(captures(#"(?im)^[ \t]*(?:Publisher[ \t]*:|(?:First )?Published by[ \t:]*)(?:[ \t]*\r?\n)?[ \t]*([^\r\n]{2,150})$"#))
         )
+        let editorLines = captures(#"(?im)^[ \t]*(?:Edited by|Editors?)[ \t]*:?[ \t]*(?:\r?\n[ \t]*)?([^\r\n]{3,200})$"#)
+        if !editorLines.isEmpty {
+            result.editors = BookMetadataService.clean(ReferenceImporter.normalizedNames(editorLines))
+        }
         if editions.count == 1 { result.isbn = editions.first }
         if editions.count > 1 { result.lookupMessage = "Multiple edition ISBNs found. Choose the matching ISBN before lookup." }
         result.publicationPlace = unique(captures(#"(?im)^[ \t]*(?:Place of publication|Publication place|Publisher location)[ \t]*:[ \t]*([^\r\n]{2,100})$"#))
+        result.publicationPlace = result.publicationPlace ?? unique(captures(#"(?im)^[ \t]*Description[ \t]*:[ \t]*([^:\r\n]{2,150}?)[ \t]*:[ \t]*[^,\r\n]{2,100},[ \t]*(?:18|19|20)\d{2}\b"#))
+        if let place = result.publicationPlace {
+            result.publicationPlace = place.replacingOccurrences(of: #"\s*;\s*"#, with: "; ", options: .regularExpression)
+        }
         result.copyrightYear = unique(captures(#"(?im)(?:Copyright[ \t]*(?:©|\(c\))?|©)[ \t]*((?:18|19|20)\d{2})(?![ \t]*[-,][ \t]*\d)"#))
         result.publicationDate = result.publicationDate ?? unique(captures(#"(?im)^[ \t]*(?:First )?Published[ \t]+(?:in[ \t]+)?((?:18|19|20)\d{2})[ \t]+by\b"#))
         result.publisher = result.publisher ?? unique(captures(#"(?im)^[ \t]*(?:First )?Published[ \t]+(?:in[ \t]+)?(?:18|19|20)\d{2}[ \t]+by[ \t]+([^\r\n]{2,150})$"#))
         result.publicationPlace = result.publicationPlace ?? unique(captures(#"(?im)^[ \t]*Published in[ \t]+([^\r\n]{2,100}?)[ \t]+by[ \t]+"#))
         result.publisher = result.publisher ?? unique(captures(#"(?im)^[ \t]*Published in[ \t]+[^\r\n]{2,100}?[ \t]+by[ \t]+([^\r\n]{2,150})$"#))
+        result.suggestedCategory = BookCategorySuggester.suggest(
+            title: result.title, localText: text, publisher: result.publisher, isbn: result.isbn
+        )
         return result
     }
 
@@ -217,7 +316,7 @@ enum BookMetadataService {
         let authors = package.texts(prefix + "/*[local-name()='creator']")
         var result = ExtractedMetadata(
             title: package.firstText(prefix + "/*[local-name()='title']"),
-            author: authors.isEmpty ? nil : authors.joined(separator: ", "),
+            author: authors.isEmpty ? nil : ReferenceImporter.normalizedNames(authors),
             publicationDate: package.firstText(prefix + "/*[local-name()='date']"),
             publisher: package.firstText(prefix + "/*[local-name()='publisher']"),
             isbn: package.texts(prefix + "/*[local-name()='identifier']").compactMap(normalizedISBN).first
@@ -260,7 +359,7 @@ private extension XMLDocument {
 
 // Reads only requested ZIP members in memory. It never extracts paths onto disk.
 // EPUB uses stored or raw-DEFLATE entries; ZIP64 and encrypted entries fail gracefully.
-private struct MetadataZIP {
+struct MetadataZIP {
     let data: Data
 
     nonisolated init(url: URL) throws {
@@ -272,6 +371,35 @@ private struct MetadataZIP {
     nonisolated private func integer(_ offset: Int, _ count: Int) throws -> Int {
         guard offset >= 0, offset <= data.count - count else { throw MetadataError.unreadable }
         return (0..<count).reduce(0) { $0 | Int(data[offset + $1]) << (8 * $1) }
+    }
+
+    nonisolated func entryNames() throws -> [String] {
+        guard data.count >= 22 else { throw MetadataError.unreadable }
+        var end: Int?
+        for offset in stride(from: data.count - 22, through: max(0, data.count - 65_557), by: -1) {
+            if try integer(offset, 4) == 0x06054b50,
+               offset + 22 + (try integer(offset + 20, 2)) == data.count { end = offset; break }
+        }
+        guard let end, try integer(end + 4, 2) == 0, try integer(end + 6, 2) == 0 else {
+            throw MetadataError.unreadable
+        }
+        let count = try integer(end + 10, 2)
+        var offset = try integer(end + 16, 4)
+        guard count < 65_535 else { throw MetadataError.unreadable }
+        var names: [String] = []
+        names.reserveCapacity(count)
+        for _ in 0..<count {
+            guard try integer(offset, 4) == 0x02014b50 else { throw MetadataError.unreadable }
+            let length = try integer(offset + 28, 2)
+            let extra = try integer(offset + 30, 2)
+            let comment = try integer(offset + 32, 2)
+            guard offset + 46 + length + extra + comment <= data.count else { throw MetadataError.unreadable }
+            if let name = String(data: data.subdata(in: offset + 46..<offset + 46 + length), encoding: .utf8) {
+                names.append(name)
+            }
+            offset += 46 + length + extra + comment
+        }
+        return names
     }
 
     nonisolated func read(_ name: String) throws -> Data {
