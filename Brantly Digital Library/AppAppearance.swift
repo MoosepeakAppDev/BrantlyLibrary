@@ -70,7 +70,11 @@ struct AppAppearanceSettingsView: View {
                         Text(option.label).tag(option.rawValue)
                     }
                 }
+                #if os(macOS)
                 .pickerStyle(.radioGroup)
+                #else
+                .pickerStyle(.inline)
+                #endif
 
                 if mode == AppTextColorMode.custom.rawValue {
                     ColorPicker("Custom text color", selection: customColor, supportsOpacity: false)
@@ -94,8 +98,34 @@ struct AppAppearanceSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            #if os(iOS)
+            Section {
+                NavigationLink("Acknowledgements") {
+                    AcknowledgementsView().navigationTitle("Acknowledgements")
+                }
+            }
+            #endif
         }
         .formStyle(.grouped)
+        #if os(macOS)
         .frame(width: 500, height: 430)
+        #endif
     }
 }
+
+#if os(iOS)
+/// Settings and acknowledgements in one sheet, since iPadOS has no Settings scene or Help menu.
+struct IPadSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            AppAppearanceSettingsView()
+                .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}
+#endif

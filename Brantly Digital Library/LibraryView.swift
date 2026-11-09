@@ -8,6 +8,9 @@ struct LibraryView: View {
     @Environment(\.openWindow) private var openWindow
     private var browser: LibraryBrowserState { readers.browser }
     @State private var showStorage = false
+    #if os(iOS)
+    @State private var showAppSettings = false
+    #endif
     @State private var showResearch = false
     @State private var showImportReferences = false
     @State private var showAddByIdentifier = false
@@ -89,6 +92,9 @@ struct LibraryView: View {
             )
             .toolbar {
                 Button { showStorage = true } label: { Label("Library storage", systemImage: "externaldrive") }
+                #if os(iOS)
+                Button { showAppSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+                #endif
                 Button { openWindow(id: ResearchBrowserView.windowID) } label: { Label("Research browser", systemImage: "globe") }
                     .help("Search Google Scholar or your library and import PDF links")
                 #if os(macOS)
@@ -132,7 +138,7 @@ struct LibraryView: View {
                     .navigationTitle("\(browser.selectedIDs.count) selected")
             } else if let book = library.books.first(where: { $0.id == browser.selectedID }) {
                 TabView {
-                    HSplitView {
+                    HorizontalSplit {
                         if book.hasFile, [.pdf, .epub, .kepub].contains(book.format) {
                             DetailDocumentPreview(book: book)
                                 .frame(minWidth: 300, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
@@ -358,6 +364,9 @@ struct LibraryView: View {
                 .inspectorColumnWidth(min: 620, ideal: 760, max: 1000)
         }
         .sheet(isPresented: $showStorage) { LibraryStorageView() }
+        #if os(iOS)
+        .sheet(isPresented: $showAppSettings) { IPadSettingsView() }
+        #endif
         .sheet(item: $browser.cleanupRequest) { BookCleanupView(request: $0) }
         .confirmationDialog(
             "Remove \(browser.removingIDs?.count ?? 0) items from your library?",
@@ -582,9 +591,18 @@ private struct LibrarySidebar: View {
         Array(Set(books.flatMap(\.tags))).sorted()
     }
 
+    #if os(macOS)
+    private var listSelection: Binding<LibrarySidebarSelection> { $selection }
+    #else
+    /// iPadOS lists select through an optional binding; the sidebar always keeps a selection.
+    private var listSelection: Binding<LibrarySidebarSelection?> {
+        Binding(get: { selection }, set: { if let value = $0 { selection = value } })
+    }
+    #endif
+
     var body: some View {
         VStack(spacing: 0) {
-            List(selection: $selection) {
+            List(selection: listSelection) {
                 Section("DISCOVER") {
                     Button(action: openAcademicSearch) {
                         SidebarActionLabel("Academic Search", systemImage: "magnifyingglass")
@@ -972,7 +990,9 @@ private struct BookshelfContent: View {
         }
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        #if os(macOS)
         .onDeleteCommand { if !selection.isEmpty { removeBooks(selection) } }
+        #endif
     }
 
     /// Plain click selects one book; ⌘-click toggles; ⇧-click extends from the last clicked book.

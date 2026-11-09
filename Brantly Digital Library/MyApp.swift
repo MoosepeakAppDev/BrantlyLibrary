@@ -6,11 +6,23 @@ struct BrantlyDigitalLibraryApp: App {
     @State private var readers = ReaderWorkspace()
     @State private var fileImporter = FileImporter()
     @State private var watchedFolder = WatchedFolderManager()
+    #if os(macOS)
     @State private var writingApplication = WritingApplicationTracker()
     @State private var wordIntegration = WordIntegrationServer()
     @State private var wordSetup = WordAddInSetup()
+    #endif
 
     var body: some Scene {
+        #if os(macOS)
+        macOSScenes
+        #else
+        iPadScenes
+        #endif
+    }
+
+    #if os(macOS)
+    @SceneBuilder
+    private var macOSScenes: some Scene {
         Window("Brantly Library", id: "library") {
             LibraryWorkspaceView()
                 .environment(readers)
@@ -74,6 +86,34 @@ struct BrantlyDigitalLibraryApp: App {
             AppAppearanceSettingsView()
         }
     }
+    #else
+    /// iPadOS has no Settings scene, Help menu, Quick Cite, or Word add-in; settings and
+    /// acknowledgements open from the library toolbar instead.
+    @SceneBuilder
+    private var iPadScenes: some Scene {
+        WindowGroup {
+            LibraryWorkspaceView()
+                .environment(readers)
+                .environment(libraryManager)
+                .environment(fileImporter)
+                .environment(watchedFolder)
+                .modifier(AppTextColorModifier())
+        }
+
+        WindowGroup("Research Browser", id: ResearchBrowserView.windowID) {
+            ResearchBrowserView()
+                .environment(libraryManager)
+                .environment(fileImporter)
+                .modifier(AppTextColorModifier())
+        }
+
+        WindowGroup("Edit Metadata", for: UUID.self) { $bookID in
+            MetadataEditorWindow(bookID: bookID)
+                .environment(libraryManager)
+                .modifier(AppTextColorModifier())
+        }
+    }
+    #endif
 }
 
 private struct MetadataEditorWindow: View {
