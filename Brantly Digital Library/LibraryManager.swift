@@ -86,9 +86,10 @@ final class LibraryManager {
             // Covers live beside the catalog; older catalogs still carry them inline.
             if resolved.coverData == nil {
                 let cover = Self.coverURL(for: book.id, in: root)
-                resolved.coverData = try? Data(contentsOf: cover)
-                // Covers are fetched in the background so a cloud library opens without them all.
-                if resolved.coverData == nil { CloudFile.requestDownload(cover) }
+                // Covers that are not downloaded are requested in the background instead of read,
+                // so a cloud library opens without waiting for each one in turn.
+                if CloudFile.isLocal(cover) { resolved.coverData = try? Data(contentsOf: cover) }
+                else { CloudFile.requestDownload(cover) }
             }
             return resolved
         }

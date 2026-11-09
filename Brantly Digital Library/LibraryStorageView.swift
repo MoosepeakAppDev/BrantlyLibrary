@@ -71,6 +71,14 @@ enum LibraryFolderPicker {
         }
     }
 
+    /// Downloads a cloud library's catalog off the main thread so the app stays responsive;
+    /// opening the library then reads the local copy.
+    static func fetchCatalog(in root: URL) async {
+        let accessed = root.startAccessingSecurityScopedResource()
+        defer { if accessed { root.stopAccessingSecurityScopedResource() } }
+        try? await CloudFile.ensureLocal(root.appendingPathComponent("catalog.json"))
+    }
+
     /// Runs the action on the chosen folder and returns a confirmation for the user.
     static func perform(_ action: LibraryFolderAction, at root: URL, library: LibraryManager, readers: ReaderWorkspace) throws -> String {
         switch action {
@@ -148,6 +156,7 @@ struct LibraryStorageView: View {
             working = action
             // Let the progress indicator render before file work starts.
             await Task.yield()
+            if action == .open { await LibraryFolderPicker.fetchCatalog(in: root) }
             defer { working = nil }
             do { message = try LibraryFolderPicker.perform(action, at: root, library: library, readers: readers) }
             catch { message = error.localizedDescription }
@@ -212,6 +221,7 @@ struct LibraryRecoveryView: View {
             guard let root = await LibraryFolderPicker.chooseFolder(for: action) else { return }
             working = action
             await Task.yield()
+            if action == .open { await LibraryFolderPicker.fetchCatalog(in: root) }
             defer { working = nil }
             // On success the library loads and this screen is replaced by it.
             do { _ = try LibraryFolderPicker.perform(action, at: root, library: library, readers: readers) }
