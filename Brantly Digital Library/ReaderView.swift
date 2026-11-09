@@ -46,6 +46,39 @@ final class PDFReaderSession {
         return text?.isEmpty == false ? text : nil
     }
 
+    /// The page being read (1-based) and the page total, kept current for the toolbar.
+    var pageNumber = 1
+    var pageCount = 0
+
+    func updatePageState() {
+        pageCount = view.document?.pageCount ?? 0
+        pageNumber = currentPageNumber ?? 1
+    }
+
+    func observePage() async {
+        let changes = NotificationCenter.default.notifications(named: .PDFViewPageChanged, object: view)
+        updatePageState()
+        for await _ in changes {
+            if Task.isCancelled { return }
+            updatePageState()
+        }
+    }
+
+    /// Jumps to a page given as a printed page label (such as "iv" or "212") or a plain page
+    /// number. Labels win, since a book's printed numbers often differ from the PDF's order.
+    func goToPage(_ input: String) -> Bool {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let document = view.document else { return false }
+        let indices = 0..<document.pageCount
+        if let index = indices.first(where: { document.page(at: $0)?.label?.caseInsensitiveCompare(text) == .orderedSame }) {
+            go(to: index)
+            return true
+        }
+        guard let number = Int(text), (1...max(document.pageCount, 1)).contains(number) else { return false }
+        go(to: number - 1)
+        return true
+    }
+
     var currentPageNumber: Int? {
         guard let document = view.document, let page = view.currentPage else { return nil }
         return document.index(for: page) + 1
@@ -216,6 +249,7 @@ final class PDFReaderSession {
         view.displaysPageBreaks = true
         view.displaysAsBook = true
         updateScaleState()
+        updatePageState()
         refreshEntries()
     }
 
@@ -384,6 +418,7 @@ struct ReaderView: View {
                 if isFocused {
                     if book.format == .pdf {
                         ReaderZoomControl(session: session)
+                        ReaderPageControl(session: session)
                     }
                     Spacer()
                     Text(book.title).font(.headline).lineLimit(1)
@@ -449,6 +484,7 @@ struct ReaderView: View {
 
                 if book.format == .pdf {
                     ReaderZoomControl(session: session)
+                    ReaderPageControl(session: session)
                 }
 
                 Spacer()
@@ -509,6 +545,7 @@ struct ReaderView: View {
                             }
                             .task { await session.observeSelection() }
                             .task { await session.observeScale() }
+                            .task { await session.observePage() }
                             .background {
                                 Group {
                                     Button(action: { session.zoomIn() }) { EmptyView() }
@@ -634,6 +671,57 @@ struct ReaderView: View {
         .alert("PDF reader", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
             Button("OK") { session.errorMessage = nil }
         } message: { Text(session.errorMessage ?? "") }
+    }
+}
+
+/// Shows "page / total" and opens a small field for jumping to a page.
+private struct ReaderPageControl: View {
+    @Bindable var session: PDFReaderSession
+    @State private var showing = false
+    @State private var text = ""
+    @State private var notFound = false
+
+    var body: some View {
+        Button {
+            text = ""
+            notFound = false
+            showing = true
+        } label: {
+            Text(session.pageCount > 0 ? "\(session.pageNumber) / \(session.pageCount)" : "Page")
+                .font(.caption.monospacedDigit())
+                .frame(minWidth: 52)
+        }
+        .disabled(session.pageCount == 0)
+        .keyboardShortcut("g", modifiers: [.command, .option])
+        .help("Go to page (⌥⌘G)")
+        .accessibilityLabel("Go to page")
+        .popover(isPresented: $showing) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Go to page").font(.headline)
+                TextField("Page 1–\(session.pageCount)", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                    .keyboardType(.numbersAndPunctuation)
+                    #endif
+                    .frame(width: 180)
+                    .onSubmit(go)
+                if notFound {
+                    Text("That page isn’t in this PDF.").font(.caption).foregroundStyle(.red)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showing = false }
+                    Button("Go", action: go)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func go() {
+        if session.goToPage(text) { showing = false } else { notFound = true }
     }
 }
 
