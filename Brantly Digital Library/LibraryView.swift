@@ -139,7 +139,7 @@ struct LibraryView: View {
             } else if let book = library.books.first(where: { $0.id == browser.selectedID }) {
                 TabView {
                     HorizontalSplit {
-                        if book.hasFile, [.pdf, .epub, .kepub].contains(book.format) {
+                        if browser.showPreview, book.hasFile, [.pdf, .epub, .kepub].contains(book.format) {
                             DetailDocumentPreview(book: book)
                                 .frame(minWidth: 300, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -153,28 +153,16 @@ struct LibraryView: View {
                         } else {
                         ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
-                            if !book.hasFile || ![.pdf, .epub, .kepub].contains(book.format) {
-                            BookCard(book: book, selected: false)
-                                .frame(maxWidth: 230)
-                                .frame(maxWidth: .infinity)
-                            }
-                        HStack {
-                            if book.hasFile {
-                                Button("Open in Reader") {
-                                    var opened = book
-                                    opened.lastOpenDate = Date()
-                                    library.updateBook(opened)
-                                    readers.dock(opened)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                ShareLink(item: URL(fileURLWithPath: book.filePath)) {
-                                    Label("Share file", systemImage: "square.and.arrow.up")
-                                }
-                            } else {
-                                Button("Attach file…", systemImage: "paperclip") { attaching = book }
-                                    .buttonStyle(.borderedProminent)
-                            }
-                        }
+                        BookSummaryPanel(
+                            book: book,
+                            open: {
+                                var opened = book
+                                opened.lastOpenDate = Date()
+                                library.updateBook(opened)
+                                readers.dock(opened)
+                            },
+                            attach: { attaching = book }
+                        )
                         .fileImporter(isPresented: Binding(get: { attaching != nil }, set: { if !$0 { attaching = nil } }),
                                       allowedContentTypes: FileImporter.contentTypes) { result in
                             guard let target = attaching else { return }
@@ -235,49 +223,6 @@ struct LibraryView: View {
                             .padding(4)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        LabeledContent("Rating") {
-                            StarRatingControl(rating: Binding(
-                                get: { book.rating ?? 0 },
-                                set: { value in
-                                    var updated = book
-                                    updated.rating = value
-                                    library.updateBook(updated)
-                                }
-                            ))
-                        }
-                        LabeledContent("Flag") {
-                            BookFlagPicker(flag: Binding(
-                                get: { book.flag },
-                                set: { value in
-                                    var updated = book
-                                    updated.flag = value
-                                    library.updateBook(updated)
-                                }
-                            ))
-                        }
-                        LabeledContent("File", value: book.hasFile
-                                       ? ByteCountFormatter.string(fromByteCount: book.fileSize, countStyle: .file)
-                                       : "None — reference only")
-                        if !book.tags.isEmpty {
-                            GroupBox("Keywords") {
-                                Text(book.tags.joined(separator: " · "))
-                                    .foregroundStyle(.teal)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        if let description = book.description, !description.isEmpty {
-                            GroupBox("Abstract") {
-                                Text(description)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        Text(!book.hasFile
-                             ? "This reference has no file yet. Attach a PDF or e-book to read and annotate it."
-                             : book.format == .pdf
-                             ? "Choose a markup tool and color, then drag over text to mark passages continuously. Choose Select to stop. Add page notes from the notebook."
-                             : "This file is stored in your library. In-app reading and conversion for this browser.format are not available yet.")
-                            .font(.callout).foregroundStyle(.secondary)
                         HStack {
                             Menu("Copy citation") {
                                 ForEach(CitationStyle.allCases) { style in
@@ -515,6 +460,16 @@ private struct LibraryCenterContent: View {
                     )
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                LibraryStatusBar(
+                    selectedCount: browser.selectedIDs.count,
+                    total: books.count,
+                    canPreview: browser.selectedID
+                        .flatMap { id in books.first { $0.id == id } }
+                        .map { $0.hasFile && [.pdf, .epub, .kepub].contains($0.format) } ?? false,
+                    showPreview: $browser.showPreview
+                )
+            }
             .frame(minWidth: 350)
             .navigationSplitViewColumnWidth(min: 350, ideal: 560, max: 1000)
             .searchable(text: $browser.query, prompt: "Title, author, publication, series, or tag")
@@ -522,6 +477,40 @@ private struct LibraryCenterContent: View {
                 guard browser.sort == .dateModified || !browser.grid else { return }
                 modifiedDates = BookSorter.modificationDates(for: allBooks)
             }
+    }
+}
+
+/// The strip under the book list: how many books are selected, and the preview toggle.
+private struct LibraryStatusBar: View {
+    let selectedCount: Int
+    let total: Int
+    let canPreview: Bool
+    @Binding var showPreview: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack {
+                Text("\(selectedCount) of \(total) selected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    showPreview.toggle()
+                } label: {
+                    Label(showPreview ? "Hide preview" : "Open preview", systemImage: showPreview ? "eye.fill" : "eye")
+                        .labelStyle(.iconOnly)
+                        .touchTarget()
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(canPreview ? Color.accentColor : Color.secondary)
+                .disabled(!canPreview)
+                .help(showPreview ? "Hide the file preview" : "Open the file preview")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+        }
+        .background(.bar)
     }
 }
 

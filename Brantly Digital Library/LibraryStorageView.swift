@@ -17,6 +17,8 @@ final class LibraryBrowserState {
         didSet { UserDefaults.standard.set(ascending, forKey: "bookshelfSortAscending") }
     }
     var grid = true
+    /// Whether the selected book's file preview is shown beside its details.
+    var showPreview = false
     /// Books selected on the shelf; ⌘-click and ⇧-click select several.
     var selectedIDs: Set<UUID> = []
     /// The single selected book, for views that show one book's details.
