@@ -128,6 +128,10 @@ final class PDFReaderSession {
     func setDisplayMode(_ mode: PDFDisplayMode) {
         displayMode = mode
         view.displayMode = mode
+        #if os(iOS)
+        // Page-by-page layouts use PDFKit's page view controller, which turns pages with a swipe.
+        view.usePageViewController(mode == .singlePage || mode == .twoUp, withViewOptions: nil)
+        #endif
         updateScaleState()
     }
 
@@ -200,7 +204,12 @@ final class PDFReaderSession {
         view.minScaleFactor = 0.2
         view.maxScaleFactor = 5.0
         view.autoScales = true
+        #if os(iOS)
+        // iPadOS opens PDFs as swipeable pages; Page layout in the reader menu offers scrolling.
+        setDisplayMode(.singlePage)
+        #else
         view.displayMode = .singlePageContinuous
+        #endif
         view.displaysPageBreaks = true
         view.displaysAsBook = true
         updateScaleState()
