@@ -52,7 +52,7 @@ struct ResearchSearchView: View {
                 Spacer()
                 Text(status).font(.caption).foregroundStyle(.secondary)
             }
-            .toggleStyle(.checkbox)
+            .checkboxToggleStyle()
             Text("OCR runs once per scanned page and is remembered on this Mac. Click a result to open its page.")
                 .font(.caption).foregroundStyle(.secondary)
             if hits.isEmpty && !searching && !searchedTerm.isEmpty {

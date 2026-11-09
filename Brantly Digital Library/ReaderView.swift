@@ -133,7 +133,7 @@ final class PDFReaderSession {
         guard let style = markupTool.subtype, errorMessage == nil,
               let text = view.currentSelection?.string,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        applyMarkup(style, color: NSColor(markupColor))
+        applyMarkup(style, color: PlatformColor(markupColor))
     }
 
     func updateSelectionState() {
@@ -183,7 +183,7 @@ final class PDFReaderSession {
 
     func highlight() { applyMarkup(.highlight, color: .systemYellow) }
 
-    func applyMarkup(_ style: PDFAnnotationSubtype, color: NSColor) {
+    func applyMarkup(_ style: PDFAnnotationSubtype, color: PlatformColor) {
         guard let selection = view.currentSelection, let text = selection.string, !text.isEmpty else {
             errorMessage = "Select some text in the PDF first."
             return
@@ -284,7 +284,7 @@ final class PDFReaderSession {
         _ = save([])
     }
 
-    func edit(_ entry: ReaderEntry, comment: String, tags: String, color: NSColor) {
+    func edit(_ entry: ReaderEntry, comment: String, tags: String, color: PlatformColor) {
         let annotation = entry.annotation
         if annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyQuote")) == nil {
             annotation.setValue(annotation.contents ?? "", forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyQuote"))
@@ -639,7 +639,9 @@ private struct ReaderZoomControl: View {
                     .font(.caption.monospacedDigit())
                     .frame(minWidth: 55)
             }
+            #if os(macOS)
             .menuStyle(.borderlessButton)
+            #endif
             .fixedSize()
             .help("Zoom presets")
 
@@ -654,11 +656,10 @@ private struct ReaderZoomControl: View {
     }
 }
 
-struct PDFKitReader: NSViewRepresentable {
+struct PDFKitReader: View {
     let session: PDFReaderSession
 
-    func makeNSView(context: Context) -> PDFView { session.view }
-    func updateNSView(_ nsView: PDFView, context: Context) {}
+    var body: some View { HostedPlatformView(view: session.view) }
 }
 
 private struct CompactNotebook: View {
@@ -701,6 +702,7 @@ private struct CompactNotebook: View {
     }
 }
 
+#if os(macOS)
 @MainActor
 final class MarkupPDFView: PDFView {
     weak var readerSession: PDFReaderSession?
@@ -843,10 +845,57 @@ final class MarkupPDFView: PDFView {
         readerSession?.applyMarkup(Self.styles[styleIndex].1, color: Self.colors[colorIndex].1)
     }
 }
+#else
+@MainActor
+final class MarkupPDFView: PDFView {
+    weak var readerSession: PDFReaderSession?
+
+    private static let colors: [(String, UIColor)] = [
+        ("Yellow", .systemYellow), ("Green", .systemGreen),
+        ("Blue", .systemBlue), ("Pink", .systemPink), ("Purple", .systemPurple)
+    ]
+    private static let styles: [(String, PDFAnnotationSubtype)] = [
+        ("Highlight", .highlight), ("Underline", .underline), ("Strikethrough", .strikeOut)
+    ]
+
+    /// Adds markup choices to the text-selection edit menu. Pinch zoom is built in, and the
+    /// session already follows scale and selection changes through PDFView notifications.
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context, let readerSession,
+              let text = currentSelection?.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        var items: [UIMenuElement] = []
+        // A drag ends a selection on macOS, so the active tool applies itself there. On iPadOS
+        // selections are adjusted with handles, so the active tool is offered here instead.
+        if readerSession.markupTool.subtype != nil {
+            items.append(UIAction(title: readerSession.markupTool.rawValue, image: UIImage(systemName: "highlighter")) { [weak readerSession] _ in
+                readerSession?.finishMarkupSelection()
+            })
+        }
+        items += Self.styles.map { style in
+            UIMenu(title: style.0, children: Self.colors.map { color in
+                UIAction(title: color.0) { [weak readerSession] _ in
+                    readerSession?.applyMarkup(style.1, color: color.1)
+                }
+            })
+        }
+        builder.insertChild(UIMenu(title: "Markup", options: .displayInline, children: items), atEndOfMenu: .root)
+    }
+}
+#endif
 
 
 private struct SelectionMarkupBar: View {
     @Bindable var session: PDFReaderSession
+
+    private static func activeToolHint(_ tool: ReaderMarkupTool) -> String {
+        #if os(macOS)
+        "\(tool.rawValue) active — drag over text to mark it. Choose Select to stop."
+        #else
+        "\(tool.rawValue) active — select text, then choose \(tool.rawValue) from the menu. Choose Select to stop."
+        #endif
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -862,7 +911,7 @@ private struct SelectionMarkupBar: View {
             }
             Text(session.markupTool == .select
                  ? "Select text normally, or choose a markup tool."
-                 : "\(session.markupTool.rawValue) active — drag over text to mark it. Choose Select to stop.")
+                 : Self.activeToolHint(session.markupTool))
                 .font(.caption).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
@@ -885,7 +934,7 @@ private struct AnnotationEditor: View {
         self.entry = entry
         _comment = State(initialValue: entry.comment)
         _tags = State(initialValue: entry.tags)
-        _color = State(initialValue: Color(nsColor: entry.annotation.color.withAlphaComponent(1)))
+        _color = State(initialValue: Color(platformColor: entry.annotation.color.withAlphaComponent(1)))
     }
 
     var body: some View {
@@ -900,7 +949,7 @@ private struct AnnotationEditor: View {
                 Spacer()
                 Button("Save") {
                     session.errorMessage = nil
-                    session.edit(entry, comment: comment, tags: tags, color: NSColor(color))
+                    session.edit(entry, comment: comment, tags: tags, color: PlatformColor(color))
                     if session.errorMessage == nil { dismiss() }
                 }.buttonStyle(.borderedProminent)
             }

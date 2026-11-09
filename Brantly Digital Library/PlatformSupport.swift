@@ -14,6 +14,53 @@ typealias PlatformImage = UIImage
 typealias PlatformFont = UIFont
 #endif
 
+#if os(macOS)
+typealias PlatformView = NSView
+#else
+typealias PlatformView = UIView
+#endif
+
+/// Hosts an AppKit or UIKit view that its owner keeps alive across SwiftUI updates,
+/// such as a reader session's PDF or web view.
+struct HostedPlatformView<Content: PlatformView> {
+    let view: Content
+}
+
+#if os(macOS)
+extension HostedPlatformView: NSViewRepresentable {
+    func makeNSView(context: Context) -> Content { view }
+    func updateNSView(_ nsView: Content, context: Context) {}
+}
+#else
+extension HostedPlatformView: UIViewRepresentable {
+    func makeUIView(context: Context) -> Content { view }
+    func updateUIView(_ uiView: Content, context: Context) {}
+}
+#endif
+
+/// `HSplitView` on macOS. iPadOS has no resizable split container, so the panes sit side by side.
+struct HorizontalSplit<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        #if os(macOS)
+        HSplitView { content }
+        #else
+        HStack(spacing: 0) { content }
+        #endif
+    }
+}
+
+extension Color {
+    init(platformColor: PlatformColor) {
+        #if os(macOS)
+        self.init(nsColor: platformColor)
+        #else
+        self.init(uiColor: platformColor)
+        #endif
+    }
+}
+
 extension Image {
     init(platformImage: PlatformImage) {
         #if os(macOS)
@@ -40,6 +87,41 @@ extension PlatformImage {
         tiffRepresentation
         #else
         pngData()
+        #endif
+    }
+}
+
+extension PlatformColor {
+    /// The color's sRGB red, green, and blue components, or nil when it cannot be converted.
+    nonisolated var sRGBComponents: (red: CGFloat, green: CGFloat, blue: CGFloat)? {
+        #if os(macOS)
+        guard let converted = usingColorSpace(.sRGB) else { return nil }
+        return (converted.redComponent, converted.greenComponent, converted.blueComponent)
+        #else
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        return getRed(&red, green: &green, blue: &blue, alpha: &alpha) ? (red, green, blue) : nil
+        #endif
+    }
+}
+
+extension View {
+    /// A checkbox on macOS; iPadOS has no checkbox style, so it keeps the standard switch.
+    @ViewBuilder
+    func checkboxToggleStyle() -> some View {
+        #if os(macOS)
+        toggleStyle(.checkbox)
+        #else
+        self
+        #endif
+    }
+
+    /// A link-styled button on macOS; iPadOS has no link style, so it uses a borderless button.
+    @ViewBuilder
+    func linkButtonStyle() -> some View {
+        #if os(macOS)
+        buttonStyle(.link)
+        #else
+        buttonStyle(.borderless)
         #endif
     }
 }

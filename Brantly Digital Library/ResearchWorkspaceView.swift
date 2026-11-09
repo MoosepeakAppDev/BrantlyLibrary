@@ -440,7 +440,7 @@ struct ResearchWorkspaceView: View {
 
     private var evidence: some View {
         Table(sources) {
-            TableColumn("Source") { book in Button(book.title) { editing = book }.buttonStyle(.link) }
+            TableColumn("Source") { book in Button(book.title) { editing = book }.linkButtonStyle() }
             TableColumn("Question") { Text($0.research.question) }
             TableColumn("Framework") { Text($0.research.framework) }
             TableColumn("Methods") { Text($0.research.methods) }

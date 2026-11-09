@@ -614,9 +614,8 @@ private struct EPUBNotebook: View {
     }
 }
 
-private struct EPUBWebView: NSViewRepresentable {
+private struct EPUBWebView: View {
     let session: EPUBReaderSession
 
-    func makeNSView(context: Context) -> WKWebView { session.webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    var body: some View { HostedPlatformView(view: session.webView) }
 }

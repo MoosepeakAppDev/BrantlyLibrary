@@ -55,7 +55,7 @@ struct MultipleSelectionPanel: View {
                 }
 
                 Button("Deselect All") { browser.selectedIDs = [] }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
             }
 
             if let message {

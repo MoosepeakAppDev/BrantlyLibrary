@@ -109,11 +109,10 @@ private struct ResearchBrowserPane: View {
     }
 }
 
-private struct ResearchWebView: NSViewRepresentable {
+private struct ResearchWebView: View {
     let model: ResearchBrowserModel
 
-    func makeNSView(context: Context) -> WKWebView { model.webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    var body: some View { HostedPlatformView(view: model.webView) }
 }
 
 enum ResearchSite: String, CaseIterable, Identifiable {

@@ -127,12 +127,12 @@ struct BookCleanupView: View {
                     get: { cleanup.fields.contains(field) },
                     set: { if $0 { cleanup.fields.insert(field) } else { cleanup.fields.remove(field) } }
                 ))
-                .toggleStyle(.checkbox)
+                .checkboxToggleStyle()
             }
             if isImporting {
                 Divider().frame(height: 16)
                 Toggle("Combine formats of the same book", isOn: $cleanup.combineFormats)
-                    .toggleStyle(.checkbox)
+                    .checkboxToggleStyle()
                     .help("Imports an EPUB and a PDF of one book as a single record with two versions, and adds new formats to books already in the library")
             }
         }
@@ -147,7 +147,7 @@ struct BookCleanupView: View {
             } else if let message = cleanup.resultMessage {
                 Text(message).foregroundStyle(.secondary)
             }
-            Toggle("Show only rows with changes", isOn: $onlyChanges).toggleStyle(.checkbox)
+            Toggle("Show only rows with changes", isOn: $onlyChanges).checkboxToggleStyle()
             Spacer()
             if cleanup.isRunning {
                 Button("Stop") { cleanup.stop() }

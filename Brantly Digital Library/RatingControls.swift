@@ -19,7 +19,7 @@ struct StarRatingControl: View {
             }
             if rating > 0 {
                 Button("Clear") { rating = 0 }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
                     .font(.caption)
             }
         }

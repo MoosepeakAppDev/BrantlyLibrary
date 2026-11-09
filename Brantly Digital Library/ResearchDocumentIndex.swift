@@ -170,7 +170,7 @@ actor ResearchDocumentIndex {
             let tag = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyTags")) as? String ?? ""
             let contents = (annotation.contents ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if markups.contains(type) {
-                let style = type + (annotation.color.usingColorSpace(.sRGB).map { "\($0.redComponent)\($0.greenComponent)\($0.blueComponent)" } ?? "")
+                let style = type + (annotation.color.sRGBComponents.map { "\($0.red)\($0.green)\($0.blue)" } ?? "")
                 if style == previousStyle, !groups.isEmpty {
                     groups[groups.count - 1].quote += " " + contents
                 } else {

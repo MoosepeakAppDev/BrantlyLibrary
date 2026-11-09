@@ -167,7 +167,7 @@ private struct ContributorRow: View {
                             person.family = words.removeLast()
                             person.given = words.joined(separator: " ")
                         }
-                        .buttonStyle(.link)
+                        .linkButtonStyle()
                     }
                     Spacer(minLength: 8)
                     Button("Remove", systemImage: "trash", role: .destructive, action: remove)

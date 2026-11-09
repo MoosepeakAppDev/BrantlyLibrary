@@ -120,7 +120,7 @@ struct SmartRulesEditor: View {
             .frame(maxWidth: 360)
             ForEach($ruleSet.rules) { $rule in
                 HStack {
-                    Toggle("Not", isOn: $rule.negated).toggleStyle(.checkbox)
+                    Toggle("Not", isOn: $rule.negated).checkboxToggleStyle()
                     Picker("Rule", selection: $rule.field) {
                         ForEach(SmartRuleField.allCases) { Text($0.rawValue).tag($0) }
                     }
