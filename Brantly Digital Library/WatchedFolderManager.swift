@@ -1,4 +1,3 @@
-import AppKit
 import CryptoKit
 import Foundation
 import Observation
@@ -61,8 +60,7 @@ final class WatchedFolderManager {
         handledHashes = Set(defaults.stringArray(forKey: Self.handledHashesKey) ?? [])
         guard let data = defaults.data(forKey: Self.bookmarkKey) else { return }
         var stale = false
-        if let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope],
-                              relativeTo: nil, bookmarkDataIsStale: &stale) {
+        if let url = try? SecurityScopedBookmark.resolve(data, isStale: &stale) {
             beginAccess(url)
             folderURL = url
             status = isEnabled ? "Watching “\(url.lastPathComponent)”." : "Watched folder paused."
@@ -79,15 +77,11 @@ final class WatchedFolderManager {
     // MARK: Choosing
 
     /// Asks for a folder with a standard Open panel that can create folders.
-    func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Watch Folder"
-        panel.message = "Choose a folder, or click New Folder to make one. New books and PDFs added to it will be brought into your library."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    func chooseFolder() async {
+        guard let url = await FolderPicker.chooseFolder(
+            prompt: "Watch Folder",
+            message: "Choose a folder, or click New Folder to make one. New books and PDFs added to it will be brought into your library."
+        ) else { return }
         do {
             try select(url)
         } catch {
@@ -251,7 +245,7 @@ final class WatchedFolderManager {
     }
 
     private func saveBookmark(_ url: URL) throws {
-        let data = try url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let data = try SecurityScopedBookmark.data(for: url)
         defaults.set(data, forKey: Self.bookmarkKey)
     }
 

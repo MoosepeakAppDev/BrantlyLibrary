@@ -188,7 +188,7 @@ final class ResearchBrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate, 
 
     func openExternally() {
         guard let url = webView.url else { return }
-        NSWorkspace.shared.open(url)
+        PlatformWorkspace.open(url)
     }
 
     func finishImport() {

@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import UniformTypeIdentifiers
 
 enum RISExporter {
@@ -83,18 +83,17 @@ enum RISExporter {
     @MainActor
     static func export(_ books: [Book], onError: @escaping (String) -> Void) {
         guard let book = books.first else { return }
-        let panel = NSSavePanel()
-        panel.title = "Export citations"
-        panel.allowedContentTypes = [UTType(filenameExtension: "ris") ?? .plainText]
         let title = book.title.components(separatedBy: CharacterSet(charactersIn: "/:\\"))
             .joined(separator: "-")
-        panel.nameFieldStringValue = books.count == 1 ? String(title.prefix(120)) + ".ris" : "Research citations.ris"
-        panel.message = "Exports the book’s current metadata. Separate multiple authors with semicolons in Edit metadata."
         let data = Data(books.map { citation(for: $0) }.joined().utf8)
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            do { try data.write(to: url, options: .atomic) }
-            catch { onError("Could not export citation: \(error.localizedDescription)") }
+        FileSaver.save(
+            data,
+            suggestedName: books.count == 1 ? String(title.prefix(120)) + ".ris" : "Research citations.ris",
+            contentType: UTType(filenameExtension: "ris") ?? .plainText,
+            title: "Export citations",
+            message: "Exports the book’s current metadata. Separate multiple authors with semicolons in Edit metadata."
+        ) { error in
+            onError("Could not export citation: \(error.localizedDescription)")
         }
     }
 }

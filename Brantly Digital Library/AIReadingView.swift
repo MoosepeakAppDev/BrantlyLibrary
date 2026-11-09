@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import PDFKit
 import Observation
 @preconcurrency import AVFAudio
@@ -417,14 +416,21 @@ private struct VoiceDownloadHelpView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("More natural voices are available", systemImage: "arrow.down.circle")
                 .font(.callout.weight(.semibold))
+            #if os(macOS)
             Text("Open System Settings, then choose Accessibility → Read & Speak → System Voice → Manage Voices. Download an English Enhanced or Premium voice, then reopen this app.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Open System Settings", systemImage: "gear") {
-                NSWorkspace.shared.open(
+                PlatformWorkspace.open(
                     URL(fileURLWithPath: "/System/Applications/System Settings.app")
                 )
             }
+            #else
+            // iPadOS cannot link directly into Accessibility settings.
+            Text("Open the Settings app, then choose Accessibility → Read & Speak (Spoken Content on earlier versions) → Voices. Download an English Enhanced or Premium voice, then reopen this app.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            #endif
         }
         .padding(10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 enum CitationStyle: String, CaseIterable, Identifiable {
     // Raw values are saved in preferences; add cases rather than renaming.
@@ -28,7 +32,9 @@ struct WordCitationPayload: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable { case citation, bibliography }
 
     static let currentSchemaVersion = 1
+    #if os(macOS)
     static let pasteboardType = NSPasteboard.PasteboardType("dev.brantly.digital-library.word-citation+json")
+    #endif
     private static let tagPrefix = "brantly-citation:"
 
     var schemaVersion = currentSchemaVersion
@@ -141,8 +147,8 @@ enum CitationFormatter {
         paragraph.headIndent = 36
         paragraph.firstLineHeadIndent = 0
         paragraph.paragraphSpacing = 12
-        let body = NSFont(name: "Times New Roman", size: 12) ?? NSFont.systemFont(ofSize: 12)
-        let italic = NSFontManager.shared.convert(body, toHaveTrait: .italicFontMask)
+        let body = PlatformFont(name: "Times New Roman", size: 12) ?? PlatformFont.systemFont(ofSize: 12)
+        let italic = body.italicVariant
         for (index, entry) in entries.enumerated() {
             for segment in entry {
                 rich.append(NSAttributedString(string: segment.text, attributes: [
@@ -150,12 +156,13 @@ enum CitationFormatter {
             }
             if index < entries.count - 1 { rich.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: paragraph])) }
         }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        if let rtf = rich.rtf(from: NSRange(location: 0, length: rich.length), documentAttributes: [:]) {
-            pasteboard.setData(rtf, forType: .rtf)
-        }
-        pasteboard.setString(plain, forType: .string)
+        let range = NSRange(location: 0, length: rich.length)
+        #if os(macOS)
+        let rtf = rich.rtf(from: range, documentAttributes: [:])
+        #else
+        let rtf = try? rich.data(from: range, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        #endif
+        Clipboard.copy(plain, rtf: rtf)
     }
 
     // MARK: Building entries

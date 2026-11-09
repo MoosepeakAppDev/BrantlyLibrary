@@ -212,7 +212,7 @@ actor ResearchDocumentIndex {
 
     private static func recognizeText(on page: PDFPage) throws -> String {
         let image = page.thumbnail(of: CGSize(width: 1500, height: 2000), for: .cropBox)
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return "" }
+        guard let cgImage = image.cgImageRepresentation else { return "" }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: cgImage).perform([request])

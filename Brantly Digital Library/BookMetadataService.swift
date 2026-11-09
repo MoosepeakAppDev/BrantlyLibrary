@@ -1,6 +1,5 @@
 import Foundation
 import PDFKit
-import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 import zlib
@@ -232,13 +231,13 @@ enum BookMetadataService {
             let text = page.string ?? ""
             // Image-only copyright pages need OCR; use selectable text whenever available.
             if text.trimmingCharacters(in: .whitespacesAndNewlines).count >= 30 { return text }
-            let image = page.thumbnail(of: NSSize(width: 1600, height: 2200), for: .cropBox)
-            guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return text }
+            let image = page.thumbnail(of: CGSize(width: 1600, height: 2200), for: .cropBox)
+            guard let cgImage = image.cgImageRepresentation else { return text }
             return (try? recognizeText(in: cgImage)) ?? text
         }.joined(separator: "\n")
         result = result.fillingGaps(from: parseOpeningPages(openingText))
-        if let image = document.page(at: 0)?.thumbnail(of: NSSize(width: 320, height: 480), for: .cropBox),
-           let data = image.tiffRepresentation { result.coverData = thumbnail(data) }
+        if let image = document.page(at: 0)?.thumbnail(of: CGSize(width: 320, height: 480), for: .cropBox),
+           let data = image.imageData { result.coverData = thumbnail(data) }
         return result
     }
 

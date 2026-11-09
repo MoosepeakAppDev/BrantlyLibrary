@@ -36,8 +36,7 @@ struct ResearchNotebookView: View {
                     }
                     .fixedSize()
                     Button("Copy as Markdown") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(markdown(), forType: .string)
+                        Clipboard.copy(markdown())
                     }
                     .disabled(entries.isEmpty)
                     Button("Export Markdown…") { export() }.disabled(entries.isEmpty)
@@ -139,14 +138,12 @@ struct ResearchNotebookView: View {
     }
 
     private func export() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = collection.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-") + " notebook.md"
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        let text = markdown()
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            do { try Data(text.utf8).write(to: url, options: .atomic) }
-            catch { library.errorMessage = "Could not export notebook: \(error.localizedDescription)" }
+        FileSaver.save(
+            Data(markdown().utf8),
+            suggestedName: collection.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-") + " notebook.md",
+            contentType: UTType(filenameExtension: "md") ?? .plainText
+        ) { error in
+            library.errorMessage = "Could not export notebook: \(error.localizedDescription)"
         }
     }
 }

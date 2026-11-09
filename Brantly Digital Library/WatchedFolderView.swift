@@ -11,7 +11,7 @@ struct WatchedFolderView: View {
                 Section("Folder") {
                     LabeledContent("Location", value: watcher.folderURL?.path(percentEncoded: false) ?? "Not selected")
                     HStack {
-                        Button(watcher.folderURL == nil ? "Choose Folder…" : "Change Folder…") { watcher.chooseFolder() }
+                        Button(watcher.folderURL == nil ? "Choose Folder…" : "Change Folder…") { Task { await watcher.chooseFolder() } }
                         if watcher.folderURL != nil {
                             Button("Stop Watching", role: .destructive) { watcher.stopWatching() }
                         }

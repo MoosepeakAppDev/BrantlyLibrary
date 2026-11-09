@@ -525,16 +525,16 @@ private struct ResearchModePicker: View {
 struct ResearchCover: View {
     let book: Book
     var height: CGFloat = 190
-    @State private var image: NSImage?
+    @State private var image: PlatformImage?
     var body: some View {
         Group {
-            if let image { Image(nsImage: image).resizable().scaledToFit() }
+            if let image { Image(platformImage: image).resizable().scaledToFit() }
             else { Image(systemName: "doc.richtext").resizable().scaledToFit().padding(height / 6).foregroundStyle(.teal) }
         }
         .frame(height: height).frame(maxWidth: .infinity)
         .accessibilityLabel("Open \(book.title)")
         .task(id: book.id) {
-            image = book.coverData.flatMap(NSImage.init(data:))
+            image = book.coverData.flatMap(PlatformImage.init(data:))
             if image == nil, book.hasFile, book.format == .pdf {
                 image = PDFDocument(url: URL(fileURLWithPath: book.filePath))?.page(at: 0)?
                     .thumbnail(of: CGSize(width: 220, height: 290), for: .cropBox)

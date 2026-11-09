@@ -45,7 +45,7 @@ final class LibraryManager {
         do {
             if directory == nil, let bookmark = UserDefaults.standard.data(forKey: Self.bookmarkKey) {
                 var stale = false
-                let saved = try URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], bookmarkDataIsStale: &stale)
+                let saved = try SecurityScopedBookmark.resolve(bookmark, isStale: &stale)
                 if saved.startAccessingSecurityScopedResource() { scopedURLs.append(saved) }
                 self.directory = saved
                 // Never recreate a shared catalog when its folder is offline or not downloaded.
@@ -189,7 +189,7 @@ final class LibraryManager {
 
     private func remember(_ root: URL) throws {
         guard remembersLocation else { return }
-        let data = try root.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+        let data = try SecurityScopedBookmark.data(for: root)
         UserDefaults.standard.set(data, forKey: Self.bookmarkKey)
     }
 

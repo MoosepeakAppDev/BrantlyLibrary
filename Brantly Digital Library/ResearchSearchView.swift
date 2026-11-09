@@ -77,8 +77,7 @@ struct ResearchSearchView: View {
                                 .disabled(added.contains(hit.id))
                             }
                             Button("Copy with source") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(hit.citation, forType: .string)
+                                Clipboard.copy(hit.citation)
                             }
                         }
                         .font(.caption)

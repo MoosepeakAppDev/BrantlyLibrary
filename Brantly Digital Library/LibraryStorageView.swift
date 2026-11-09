@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import UniformTypeIdentifiers
 
 @MainActor @Observable
@@ -55,24 +54,21 @@ enum LibraryFolderAction {
 @MainActor
 enum LibraryFolderPicker {
     /// A standard Open panel that can create folders, worded for the action.
-    static func chooseFolder(for action: LibraryFolderAction) -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
+    static func chooseFolder(for action: LibraryFolderAction) async -> URL? {
         switch action {
         case .open:
-            panel.prompt = "Open Library"
-            panel.message = "Choose the folder that contains your library’s catalog.json."
+            await FolderPicker.chooseFolder(
+                prompt: "Open Library",
+                message: "Choose the folder that contains your library’s catalog.json.")
         case .create:
-            panel.prompt = "Create Library"
-            panel.message = "Choose a folder for the new library, or click New Folder to make one. It must not already contain a library."
+            await FolderPicker.chooseFolder(
+                prompt: "Create Library",
+                message: "Choose a folder for the new library, or click New Folder to make one. It must not already contain a library.")
         case .copy:
-            panel.prompt = "Copy Library"
-            panel.message = "Choose an empty folder, or click New Folder to make one."
+            await FolderPicker.chooseFolder(
+                prompt: "Copy Library",
+                message: "Choose an empty folder, or click New Folder to make one.")
         }
-        return panel.runModal() == .OK ? panel.url : nil
     }
 
     /// Runs the action on the chosen folder and returns a confirmation for the user.
@@ -147,10 +143,10 @@ struct LibraryStorageView: View {
     }
 
     private func choose(_ action: LibraryFolderAction) {
-        guard let root = LibraryFolderPicker.chooseFolder(for: action) else { return }
-        working = action
-        // Let the progress indicator render before file work starts.
         Task { @MainActor in
+            guard let root = await LibraryFolderPicker.chooseFolder(for: action) else { return }
+            working = action
+            // Let the progress indicator render before file work starts.
             await Task.yield()
             defer { working = nil }
             do { message = try LibraryFolderPicker.perform(action, at: root, library: library, readers: readers) }
@@ -212,9 +208,9 @@ struct LibraryRecoveryView: View {
     }
 
     private func choose(_ action: LibraryFolderAction) {
-        guard let root = LibraryFolderPicker.chooseFolder(for: action) else { return }
-        working = action
         Task { @MainActor in
+            guard let root = await LibraryFolderPicker.chooseFolder(for: action) else { return }
+            working = action
             await Task.yield()
             defer { working = nil }
             // On success the library loads and this screen is replaced by it.

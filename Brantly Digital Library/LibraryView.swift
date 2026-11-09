@@ -975,11 +975,17 @@ private struct BookshelfContent: View {
 
     /// Plain click selects one book; ⌘-click toggles; ⇧-click extends from the last clicked book.
     private func click(_ book: Book) {
+        #if os(macOS)
         let flags = NSEvent.modifierFlags
-        if flags.contains(.command) {
+        let toggles = flags.contains(.command), extends = flags.contains(.shift)
+        #else
+        // iPadOS has no global modifier state, so a tap always selects one book.
+        let toggles = false, extends = false
+        #endif
+        if toggles {
             if selection.contains(book.id) { selection.remove(book.id) } else { selection.insert(book.id) }
             anchorID = book.id
-        } else if flags.contains(.shift), let anchorID,
+        } else if extends, let anchorID,
                   let start = books.firstIndex(where: { $0.id == anchorID }),
                   let end = books.firstIndex(where: { $0.id == book.id }) {
             selection = Set(books[min(start, end)...max(start, end)].map(\.id))
@@ -1069,7 +1075,7 @@ private struct BookshelfHeader: View {
 private struct BookCard: View {
     let book: Book
     let selected: Bool
-    @State private var coverImage: NSImage?
+    @State private var coverImage: PlatformImage?
 
     private var color: Color {
         switch book.category {
@@ -1106,7 +1112,7 @@ private struct BookCard: View {
                 }
                 .overlay {
                     if let coverImage {
-                        Image(nsImage: coverImage)
+                        Image(platformImage: coverImage)
                             .resizable()
                             .scaledToFill()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1139,7 +1145,7 @@ private struct BookCard: View {
         .padding(10)
         .background(selected ? Color.teal.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
-        .task(id: book.coverData) { coverImage = book.coverData.flatMap(NSImage.init(data:)) }
+        .task(id: book.coverData) { coverImage = book.coverData.flatMap(PlatformImage.init(data:)) }
     }
 }
 
@@ -1223,8 +1229,8 @@ struct EditMetadataView: View {
                     }
                 }
                 Section("Summary and cover") {
-                    if let data = draft.coverData, let image = NSImage(data: data) {
-                        Image(nsImage: image).resizable().scaledToFit().frame(height: 120)
+                    if let data = draft.coverData, let image = PlatformImage(data: data) {
+                        Image(platformImage: image).resizable().scaledToFit().frame(height: 120)
                             .accessibilityLabel("Extracted cover preview")
                     }
                     TextField("Description or abstract", text: Binding(

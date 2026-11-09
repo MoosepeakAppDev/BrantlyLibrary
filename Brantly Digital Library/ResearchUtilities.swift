@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import UniformTypeIdentifiers
 
 enum ResearchUtilities {
@@ -240,13 +240,12 @@ enum ResearchUtilities {
 
     @MainActor
     private static func save(_ text: String, name: String, onError: @escaping (String) -> Void) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = name
-        panel.allowedContentTypes = [UTType(filenameExtension: URL(fileURLWithPath: name).pathExtension) ?? .plainText]
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            do { try Data(text.utf8).write(to: url, options: .atomic) }
-            catch { onError(error.localizedDescription) }
+        FileSaver.save(
+            Data(text.utf8),
+            suggestedName: name,
+            contentType: UTType(filenameExtension: URL(fileURLWithPath: name).pathExtension) ?? .plainText
+        ) { error in
+            onError(error.localizedDescription)
         }
     }
 }

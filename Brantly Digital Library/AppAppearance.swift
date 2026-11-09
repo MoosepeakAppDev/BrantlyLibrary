@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 
 enum AppTextColorMode: String, CaseIterable, Identifiable {
@@ -43,11 +47,17 @@ struct AppAppearanceSettingsView: View {
         Binding(
             get: { Color(red: red, green: green, blue: blue, opacity: opacity) },
             set: { newValue in
+                #if os(macOS)
                 guard let converted = NSColor(newValue).usingColorSpace(.deviceRGB) else { return }
                 red = converted.redComponent
                 green = converted.greenComponent
                 blue = converted.blueComponent
                 opacity = converted.alphaComponent
+                #else
+                var components: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+                guard UIColor(newValue).getRed(&components.0, green: &components.1, blue: &components.2, alpha: &components.3) else { return }
+                (red, green, blue, opacity) = (components.0, components.1, components.2, components.3)
+                #endif
             }
         )
     }
