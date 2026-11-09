@@ -524,14 +524,16 @@ struct ReaderView: View {
                 }
                 .touchTarget()
                 .help("Show only the reader while preserving markup tools")
+                // On iPadOS Close Reader moves to a bottom bar, leaving this row more room.
+                #if os(macOS)
                 Divider().frame(height: 18)
                 Button(action: close) {
                     Label("Close Reader", systemImage: "xmark.circle.fill")
                         .labelStyle(.titleAndIcon)
                 }
                 .buttonStyle(.bordered)
-                .touchTarget()
                 .help("Close reader and return to the library")
+                #endif
                 }
             }
             .labelStyle(.iconOnly)
@@ -674,6 +676,24 @@ struct ReaderView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isFocused {
+                HStack {
+                    Spacer()
+                    Button(action: close) {
+                        Label("Close Reader", systemImage: "xmark.circle.fill")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    Spacer()
+                }
+                .padding(.vertical, 8)
+                .background(.bar)
+            }
+        }
+        #endif
         .sheet(item: $editingAnnotation) { AnnotationEditor(session: session, entry: $0) }
         .task { if book.format == .pdf { await session.open(book) } }
         .alert("PDF reader", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
