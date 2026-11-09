@@ -100,7 +100,9 @@ struct LibraryStorageView: View {
     @Environment(LibraryManager.self) private var library
     @Environment(FileImporter.self) private var importer
     @Environment(ReaderWorkspace.self) private var readers
+    @Environment(LibrarySyncMonitor.self) private var syncMonitor
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("syncAutomatically") private var syncAutomatically = true
     @State private var working: LibraryFolderAction?
     @State private var message: String?
 
@@ -119,6 +121,7 @@ struct LibraryStorageView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
+            syncSection
             Text("Choose a folder in iCloud Drive, Nextcloud, Dropbox, or another desktop-synced location. Keep the entire library downloaded on each Mac.")
             Button("Open library folder…") { choose(.open) }
             Button("New empty library…") { choose(.create) }
@@ -157,6 +160,36 @@ struct LibraryStorageView: View {
         .padding(24)
         .frame(width: 520)
         .disabled(importer.isImporting || working != nil)
+    }
+
+    private var syncSection: some View {
+        GroupBox("Sync") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    if syncMonitor.isSyncing { ProgressView().controlSize(.small) }
+                    else { Image(systemName: syncMonitor.symbol).foregroundStyle(syncMonitor.state.isProblem ? .red : .secondary) }
+                    Text(syncMonitor.summary).font(.callout)
+                    Spacer(minLength: 0)
+                    Button("Sync Now") {
+                        Task { await syncMonitor.sync(library: library, canReload: !importer.isImporting) }
+                    }
+                    .disabled(syncMonitor.isSyncing || !library.isAvailable)
+                }
+                if let notice = syncMonitor.notice {
+                    Text(notice).font(.caption).foregroundStyle(.teal)
+                }
+                if let lastSynced = syncMonitor.lastSynced {
+                    Text("Last synced \(lastSynced.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("Sync automatically when the app opens", isOn: $syncAutomatically)
+                    .font(.callout)
+                Text("Sync Now fetches the newest catalog from the cloud, loads changes made on another device, and shows what is still uploading or downloading.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func choose(_ action: LibraryFolderAction) {

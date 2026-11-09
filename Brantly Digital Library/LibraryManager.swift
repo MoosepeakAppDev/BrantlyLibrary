@@ -178,6 +178,10 @@ final class LibraryManager {
         errorMessage = nil
     }
 
+    /// True when `data` differs from the catalog this session last loaded or saved, meaning
+    /// another device has changed it.
+    func catalogDiffers(from data: Data) -> Bool { data != loadedCatalog }
+
     func reload() {
         do { try load(from: directory, createIfMissing: false) }
         catch { errorMessage = error.localizedDescription }

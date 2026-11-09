@@ -6,6 +6,7 @@ struct BrantlyDigitalLibraryApp: App {
     @State private var readers = ReaderWorkspace()
     @State private var fileImporter = FileImporter()
     @State private var watchedFolder = WatchedFolderManager()
+    @State private var syncMonitor = LibrarySyncMonitor()
     #if os(macOS)
     @State private var writingApplication = WritingApplicationTracker()
     @State private var wordIntegration = WordIntegrationServer()
@@ -29,6 +30,7 @@ struct BrantlyDigitalLibraryApp: App {
                 .environment(libraryManager)
                 .environment(fileImporter)
                 .environment(watchedFolder)
+                .environment(syncMonitor)
                 .environment(writingApplication)
                 .modifier(AppTextColorModifier())
                 .frame(minWidth: 900, minHeight: 600)
@@ -97,6 +99,7 @@ struct BrantlyDigitalLibraryApp: App {
                 .environment(libraryManager)
                 .environment(fileImporter)
                 .environment(watchedFolder)
+                .environment(syncMonitor)
                 .modifier(AppTextColorModifier())
         }
 

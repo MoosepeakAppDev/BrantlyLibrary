@@ -8,6 +8,7 @@ struct LibraryView: View {
     @Environment(\.openWindow) private var openWindow
     private var browser: LibraryBrowserState { readers.browser }
     @State private var showStorage = false
+    @Environment(LibrarySyncMonitor.self) private var syncMonitor
     #if os(iOS)
     @State private var showAppSettings = false
     #endif
@@ -91,6 +92,11 @@ struct LibraryView: View {
                 modifiedDatesKey: modifiedDatesKey
             )
             .toolbar {
+                Button {
+                    Task { await syncMonitor.sync(library: library, canReload: !importer.isImporting) }
+                } label: { Label("Sync", systemImage: syncMonitor.symbol) }
+                    .disabled(syncMonitor.isSyncing)
+                    .help("Sync: \(syncMonitor.summary)")
                 Button { showStorage = true } label: { Label("Library storage", systemImage: "externaldrive") }
                 #if os(iOS)
                 Button { showAppSettings = true } label: { Label("Settings", systemImage: "gearshape") }

@@ -126,6 +126,10 @@ final class ReaderWorkspace {
 struct LibraryWorkspaceView: View {
     @Environment(ReaderWorkspace.self) private var readers
     @Environment(LibraryManager.self) private var library
+    @Environment(FileImporter.self) private var importer
+    @Environment(LibrarySyncMonitor.self) private var syncMonitor
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("syncAutomatically") private var syncAutomatically = true
 
     var body: some View {
         Group {
@@ -150,6 +154,14 @@ struct LibraryWorkspaceView: View {
             } else {
                 LibraryView()
             }
+        }
+        // Pick up changes made on another device when the app opens or returns to the foreground.
+        .task {
+            if syncAutomatically { await syncMonitor.sync(library: library, canReload: !importer.isImporting, force: true) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, syncAutomatically else { return }
+            Task { await syncMonitor.sync(library: library, canReload: !importer.isImporting, force: false) }
         }
     }
 
@@ -206,6 +218,7 @@ private struct ReaderWorkspacePreview: View {
             .environment(library)
             .environment(readers)
             .environment(importer)
+            .environment(LibrarySyncMonitor())
     }
 }
 
