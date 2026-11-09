@@ -875,6 +875,9 @@ private struct BookshelfContent: View {
     var removeBooks: (Set<UUID>) -> Void = { _ in }
     var cleanUpBooks: (Set<UUID>) -> Void = { _ in }
     /// Where a ⇧-click range starts in the grid.
+    /// Which list columns are shown and in what order; drag a header to reorder, and the
+    /// choice is remembered between launches.
+    @AppStorage("libraryTableColumns") private var columnCustomization: TableColumnCustomization<Book>
     @State private var anchorID: UUID?
 
     /// Table headers and the Sort By menu share one sort state.
@@ -943,38 +946,48 @@ private struct BookshelfContent: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Table(books, selection: $selection, sortOrder: sortOrder) {
+                Table(books, selection: $selection, sortOrder: sortOrder, columnCustomization: $columnCustomization) {
                     TableColumn("Name", sortUsing: BookColumnComparator(.name)) { book in
                         Text(book.title).lineLimit(2).help(book.title)
                     }
                     .width(min: 160, ideal: 260)
+                    .customizationID("name")
                     TableColumn("Author", sortUsing: BookColumnComparator(.author)) { Text($0.author).lineLimit(1) }
                         .width(min: 90, ideal: 150)
+                        .customizationID("author")
                     TableColumn("Publication", sortUsing: BookColumnComparator(.publication)) { Text($0.research.container).lineLimit(1) }
                         .width(min: 80, ideal: 150)
+                        .customizationID("publication")
                     TableColumn("Type", sortUsing: BookColumnComparator(.type)) { Text($0.research.kind.rawValue) }
                         .width(min: 60, ideal: 100)
+                        .customizationID("type")
                     TableColumn("Published", sortUsing: BookColumnComparator(.publicationDate)) { Text($0.publicationDateText ?? "") }
                         .width(min: 60, ideal: 80)
+                        .customizationID("published")
                     TableColumn("Date Added", sortUsing: BookColumnComparator(.dateAdded)) { book in
                         Text(book.addedDate.formatted(date: .abbreviated, time: .shortened))
                     }
                     .width(min: 90, ideal: 175)
+                    .customizationID("dateAdded")
                     TableColumn("Date Modified", sortUsing: BookColumnComparator(.dateModified)) { book in
                         Text(modifiedDates[book.id]?.formatted(date: .abbreviated, time: .shortened) ?? "—")
                     }
                     .width(min: 90, ideal: 175)
+                    .customizationID("dateModified")
                     TableColumn("Last Read", sortUsing: BookColumnComparator(.lastRead)) { book in
                         Text(book.lastOpenDate?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
                             .foregroundStyle(book.lastOpenDate == nil ? .secondary : .primary)
                     }
                     .width(min: 80, ideal: 175)
+                    .customizationID("lastRead")
                     TableColumn("Size", sortUsing: BookColumnComparator(.size)) { book in
                         Text(ByteCountFormatter.string(fromByteCount: book.fileSize, countStyle: .file)).monospacedDigit()
                     }
                     .width(min: 60, ideal: 80)
+                    .customizationID("size")
                     TableColumn("Kind", sortUsing: BookColumnComparator(.kind)) { Text($0.kindLabel) }
                         .width(min: 44, ideal: 60)
+                        .customizationID("kind")
                 }
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     if !ids.isEmpty { selectionMenu(ids) }
