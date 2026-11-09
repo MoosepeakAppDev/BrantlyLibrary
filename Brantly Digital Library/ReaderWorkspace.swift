@@ -97,6 +97,8 @@ final class ReaderWorkspace {
 
     func openReference(_ book: Book, pageLabel: String) -> Bool {
         let session = session(for: book)
+        // Reference links open synchronously, so they only work for books already downloaded.
+        guard CloudFile.isLocal(URL(fileURLWithPath: book.filePath)) else { return false }
         session.load(book)
         guard let document = session.view.document else { return false }
         let label = pageLabel.trimmingCharacters(in: .whitespacesAndNewlines)

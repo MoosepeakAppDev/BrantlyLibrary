@@ -205,6 +205,7 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         do {
             let url = URL(fileURLWithPath: book.filePath)
             let id = book.id
+            try await CloudFile.ensureLocal(url)
             chapters = try await Task.detached { try EPUBArchiveLoader.load(url: url, bookID: id) }.value
             chapterIndex = min(max(UserDefaults.standard.integer(forKey: chapterKey), 0), chapters.count - 1)
             pendingScrollY = UserDefaults.standard.double(forKey: scrollKey)
@@ -546,7 +547,7 @@ struct EPUBReaderView: View {
             HStack(spacing: 0) {
                 ZStack {
                     EPUBWebView(session: session)
-                    if session.isLoading { ProgressView("Opening EPUB…") }
+                    if session.isLoading { ProgressView("Opening EPUB… Downloading first if it is only in the cloud.") }
                     if let error = session.errorMessage {
                         ContentUnavailableView("EPUB could not be opened", systemImage: "book.closed", description: Text(error))
                     }

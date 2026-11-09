@@ -36,6 +36,8 @@ final class PDFReaderSession {
     var showAIReading = false
     var showMetadata = false
     var hasSelection = false
+    /// True while a book that is only in the cloud is being downloaded for reading.
+    var isDownloading = false
     var markupColor = Color.yellow
     var markupTool = ReaderMarkupTool.select
 
@@ -147,6 +149,20 @@ final class PDFReaderSession {
             if Task.isCancelled { return }
             updateSelectionState()
         }
+    }
+
+    /// Downloads the book first when it is only in the cloud, then opens it.
+    func open(_ book: Book) async {
+        guard url == nil else { return }
+        let fileURL = URL(fileURLWithPath: book.filePath)
+        isDownloading = true
+        defer { isDownloading = false }
+        do { try await CloudFile.ensureLocal(fileURL) }
+        catch {
+            errorMessage = "This PDF could not be downloaded: \(error.localizedDescription)"
+            return
+        }
+        load(book)
     }
 
     func load(_ book: Book) {
@@ -450,6 +466,13 @@ struct ReaderView: View {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
                         PDFKitReader(session: session)
+                            .overlay {
+                                if session.isDownloading {
+                                    ProgressView("Downloading from the cloud…")
+                                        .padding(20)
+                                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                                }
+                            }
                             .safeAreaInset(edge: .bottom, spacing: 0) {
                                 SelectionMarkupBar(session: session)
                             }
@@ -576,7 +599,7 @@ struct ReaderView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $editingAnnotation) { AnnotationEditor(session: session, entry: $0) }
-        .task { if book.format == .pdf { session.load(book) } }
+        .task { if book.format == .pdf { await session.open(book) } }
         .alert("PDF reader", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
             Button("OK") { session.errorMessage = nil }
         } message: { Text(session.errorMessage ?? "") }

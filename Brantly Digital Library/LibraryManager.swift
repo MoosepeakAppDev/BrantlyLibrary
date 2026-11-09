@@ -85,7 +85,10 @@ final class LibraryManager {
             resolved.filePath = book.hasFile ? file.path : ""
             // Covers live beside the catalog; older catalogs still carry them inline.
             if resolved.coverData == nil {
-                resolved.coverData = try? Data(contentsOf: Self.coverURL(for: book.id, in: root))
+                let cover = Self.coverURL(for: book.id, in: root)
+                resolved.coverData = try? Data(contentsOf: cover)
+                // Covers are fetched in the background so a cloud library opens without them all.
+                if resolved.coverData == nil { CloudFile.requestDownload(cover) }
             }
             return resolved
         }
@@ -149,7 +152,7 @@ final class LibraryManager {
         let snapshot: Library
         let data: Data?
         if FileManager.default.fileExists(atPath: catalog.path) {
-            data = try Data(contentsOf: catalog)
+            data = try CloudFile.coordinatedData(at: catalog)
             snapshot = try decode(data ?? Data(), at: root)
         } else if createIfMissing {
             if remembersLocation, let legacy = UserDefaults.standard.data(forKey: "libraries") {
@@ -197,7 +200,7 @@ final class LibraryManager {
         let accessed = root.startAccessingSecurityScopedResource()
         do {
             // Validate before changing either the current library or its saved bookmark.
-            _ = try decode(Data(contentsOf: root.appendingPathComponent("catalog.json")), at: root)
+            _ = try decode(CloudFile.coordinatedData(at: root.appendingPathComponent("catalog.json")), at: root)
             try remember(root)
             try load(from: root, createIfMissing: false)
             if accessed { scopedURLs.append(root) }
