@@ -13,7 +13,12 @@ enum CrossrefService {
     }
 
     static func detectDOI(in book: Book) -> String? {
-        guard let pdf = PDFDocument(url: URL(fileURLWithPath: book.filePath)) else { return nil }
+        detectDOI(at: URL(fileURLWithPath: book.filePath))
+    }
+
+    /// The DOI printed on a PDF's first two pages, if any. Safe to call from background threads.
+    nonisolated static func detectDOI(at file: URL) -> String? {
+        guard let pdf = PDFDocument(url: file) else { return nil }
         let text = (0..<min(2, pdf.pageCount)).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
         guard let range = text.range(of: #"10\.\d{4,9}/[^\s<>"]+"#, options: .regularExpression) else { return nil }
         return normalizedDOI(String(text[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;")))

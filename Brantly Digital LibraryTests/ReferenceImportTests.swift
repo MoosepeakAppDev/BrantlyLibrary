@@ -99,7 +99,7 @@ struct ReferenceParsingTests {
 @MainActor
 @Suite("Reference import")
 struct ReferenceImportServiceTests {
-    @Test func zoteroFolderImportAttachesFilesAndSkipsDuplicates() throws {
+    @Test func zoteroFolderImportAttachesFilesAndSkipsDuplicates() async throws {
         let library = try TestLibrary()
         try library.add("Already here") { $0.research.doi = "10.1000/existing" }
         // A Zotero "Export Files" folder: export.ris plus files/<id>/name.pdf.
@@ -114,7 +114,7 @@ struct ReferenceImportServiceTests {
         """
         try Data(ris.utf8).write(to: folder.appendingPathComponent("export.ris"))
 
-        let summary = try ReferenceImportService.importReferences(from: folder, into: library.manager)
+        let summary = try await ReferenceImportService.importReferences(from: folder, into: library.manager)
         #expect(summary.imported == 3 && summary.withFiles == 1 && summary.missingFiles == 1)
         #expect(summary.duplicates == ["Duplicate"])
         let reopened = library.reopened()
@@ -124,11 +124,11 @@ struct ReferenceImportServiceTests {
         #expect(reopened.books.first { $0.title == "Reference only" }?.hasFile == false)
 
         // Importing the same export again adds nothing.
-        let again = try ReferenceImportService.importReferences(from: folder, into: library.manager)
+        let again = try await ReferenceImportService.importReferences(from: folder, into: library.manager)
         #expect(again.imported == 0 && again.duplicates.count == 4)
     }
 
-    @Test func readCubeFolderMatchesUnlinkedPDFsAndKeepsOrphans() throws {
+    @Test func readCubeFolderMatchesUnlinkedPDFsAndKeepsOrphans() async throws {
         let library = try TestLibrary()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ReadCubeExport-" + UUID().uuidString)
         let deep = folder.appendingPathComponent("Library/Downloaded/Articles/2024")
@@ -145,7 +145,7 @@ struct ReferenceImportServiceTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(ris.utf8).write(to: folder.appendingPathComponent("readcube.ris"))
 
-        let summary = try ReferenceImportService.importReferences(from: folder, into: library.manager)
+        let summary = try await ReferenceImportService.importReferences(from: folder, into: library.manager)
         #expect(summary.imported == 2)
         #expect(summary.withFiles == 1)
         let reopened = library.reopened()
