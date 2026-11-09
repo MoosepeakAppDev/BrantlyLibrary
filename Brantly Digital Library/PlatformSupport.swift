@@ -105,6 +105,19 @@ extension PlatformColor {
 }
 
 extension View {
+    /// Makes a small toolbar control comfortable to hit with a finger: at least 44 × 44 points
+    /// and a larger icon on iPadOS. macOS keeps its compact pointer-sized controls.
+    @ViewBuilder
+    func touchTarget() -> some View {
+        #if os(iOS)
+        self.imageScale(.large)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        #else
+        self
+        #endif
+    }
+
     /// A checkbox on macOS; iPadOS has no checkbox style, so it keeps the standard switch.
     @ViewBuilder
     func checkboxToggleStyle() -> some View {

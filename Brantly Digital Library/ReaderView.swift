@@ -430,6 +430,7 @@ struct ReaderView: View {
                             .labelStyle(.titleAndIcon)
                     }
                     .buttonStyle(.borderedProminent)
+                    .touchTarget()
                     .help("Return to the library")
                 } else {
                 Menu {
@@ -480,6 +481,7 @@ struct ReaderView: View {
                 } label: {
                     Label("Reader layout", systemImage: "rectangle.split.2x1")
                 }
+                .touchTarget()
                 .help("Layout options")
 
                 if book.format == .pdf {
@@ -494,12 +496,15 @@ struct ReaderView: View {
                 if book.format == .pdf {
                     Button("Undo markup", systemImage: "arrow.uturn.backward") { session.undoMarkup() }
                         .disabled(!session.canUndo)
+                        .touchTarget()
                         .help("Undo markup")
                     Button { session.showAIReading.toggle() } label: { Label("AI Reading and Review", systemImage: "sparkles") }
+                        .touchTarget()
                         .help("Toggle local AI reading tools")
                 }
                 if book.format == .pdf || book.format == .epub || book.format == .kepub {
                     Button { session.showNotebook.toggle() } label: { Label("Notebook", systemImage: "note.text") }
+                        .touchTarget()
                         .help("Toggle notebook")
                 }
                 Button {
@@ -507,6 +512,7 @@ struct ReaderView: View {
                 } label: {
                     Label("Metadata", systemImage: "slider.horizontal.3")
                 }
+                .touchTarget()
                 .help("Toggle metadata drawer")
                 Button {
                     session.showNotebook = false
@@ -516,6 +522,7 @@ struct ReaderView: View {
                 } label: {
                     Label("Focus Reading", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
+                .touchTarget()
                 .help("Show only the reader while preserving markup tools")
                 Divider().frame(height: 18)
                 Button(action: close) {
@@ -523,6 +530,7 @@ struct ReaderView: View {
                         .labelStyle(.titleAndIcon)
                 }
                 .buttonStyle(.bordered)
+                .touchTarget()
                 .help("Close reader and return to the library")
                 }
             }
