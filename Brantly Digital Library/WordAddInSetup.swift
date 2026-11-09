@@ -1,3 +1,5 @@
+// The Word add-in is sideloaded into Word for Mac and talks to WordIntegrationServer.
+#if os(macOS)
 import AppKit
 import CryptoKit
 import Observation
@@ -117,7 +119,7 @@ final class WordAddInSetup {
 
     private func write(to folderOrParent: URL) throws {
         let folder = folderOrParent.lastPathComponent == "wef" ? folderOrParent : folderOrParent.appendingPathComponent("wef", isDirectory: true)
-        guard let source = WordIntegrationServer.resource(named: "manifest.xml") else { throw CocoaError(.fileNoSuchFile) }
+        guard let source = BundledResource.url(named: "manifest.xml") else { throw CocoaError(.fileNoSuchFile) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // Remove copies installed by hand under another name so Word does not list the add-in twice.
         let existing = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
@@ -139,7 +141,7 @@ final class WordAddInSetup {
     }
 
     private static var manifestHash: String? {
-        guard let url = WordIntegrationServer.resource(named: "manifest.xml"), let data = try? Data(contentsOf: url) else { return nil }
+        guard let url = BundledResource.url(named: "manifest.xml"), let data = try? Data(contentsOf: url) else { return nil }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -252,3 +254,4 @@ struct WordAddInCommands: Commands {
         }
     }
 }
+#endif

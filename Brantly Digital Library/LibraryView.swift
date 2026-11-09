@@ -91,8 +91,10 @@ struct LibraryView: View {
                 Button { showStorage = true } label: { Label("Library storage", systemImage: "externaldrive") }
                 Button { openWindow(id: ResearchBrowserView.windowID) } label: { Label("Research browser", systemImage: "globe") }
                     .help("Search Google Scholar or your library and import PDF links")
+                #if os(macOS)
                 Button { openWindow(id: QuickCiteView.windowID) } label: { Label("Quick Cite", systemImage: "quote.bubble") }
                     .help("Open Quick Cite (⌃⌘C) to copy citations while writing")
+                #endif
                 Menu {
                     Button("Import Books and PDFs…", systemImage: "doc.badge.plus") { importer.isPresented = true }
                     Button("Import and Clean Up Books…", systemImage: "wand.and.stars") {

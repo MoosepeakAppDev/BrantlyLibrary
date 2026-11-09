@@ -1,3 +1,5 @@
+// Serves the Word for Mac add-in over HTTPS on localhost; macOS only.
+#if os(macOS)
 import Foundation
 import Network
 import Observation
@@ -235,18 +237,10 @@ final class WordIntegrationServer {
         ]
         let name = (path as NSString).lastPathComponent
         guard path == "/" + name || path == "/assets/" + name, let type = types[name],
-              let url = Self.resource(named: name), let data = try? Data(contentsOf: url) else {
+              let url = BundledResource.url(named: name), let data = try? Data(contentsOf: url) else {
             return .error("Not found", status: 404)
         }
         return Response(status: 200, contentType: type, body: data)
-    }
-
-    /// Locates a bundled Brantly Cite file, whether resources are copied flat or in a folder.
-    nonisolated static func resource(named name: String) -> URL? {
-        let base = Bundle.main.resourceURL ?? Bundle.main.bundleURL
-        return [base, base.appendingPathComponent("BrantlyCite")]
-            .map { $0.appendingPathComponent(name) }
-            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     // MARK: Library
@@ -294,3 +288,4 @@ final class WordIntegrationServer {
         var clusters: [Cluster]
     }
 }
+#endif

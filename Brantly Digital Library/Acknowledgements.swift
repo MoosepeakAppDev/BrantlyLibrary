@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import SwiftUI
 
 /// Shows the licenses of bundled third-party components and the credits for every citation style.
@@ -32,13 +36,14 @@ struct AcknowledgementsView: View {
         .task(id: document) {
             let name = document.resource
             text = await Task.detached {
-                guard let url = WordIntegrationServer.resource(named: name) else { return "\(name) is missing from this build." }
+                guard let url = BundledResource.url(named: name) else { return "\(name) is missing from this build." }
                 return (try? String(contentsOf: url, encoding: .utf8)) ?? "\(name) could not be read."
             }.value
         }
     }
 }
 
+#if os(macOS)
 /// A scrollable, selectable, non-editable text view that stays fast with long license texts.
 private struct ReadOnlyTextView: NSViewRepresentable {
     let text: String
@@ -63,7 +68,32 @@ private struct ReadOnlyTextView: NSViewRepresentable {
         textView.scrollToBeginningOfDocument(nil)
     }
 }
+#else
+/// A scrollable, selectable, non-editable text view that stays fast with long license texts.
+private struct ReadOnlyTextView: UIViewRepresentable {
+    let text: String
 
+    func makeUIView(context: Context) -> UITextView {
+        let textView = UITextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.dataDetectorTypes = .link
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        textView.font = .monospacedSystemFont(ofSize: UIFont.smallSystemFontSize, weight: .regular)
+        textView.textColor = .label
+        textView.accessibilityLabel = "Acknowledgements text"
+        return textView
+    }
+
+    func updateUIView(_ textView: UITextView, context: Context) {
+        guard textView.text != text else { return }
+        textView.text = text
+        textView.setContentOffset(.zero, animated: false)
+    }
+}
+#endif
+
+#if os(macOS)
 /// Adds third-party credits to the About panel and an Acknowledgements item to the Help menu.
 struct AcknowledgementsCommands: Commands {
     @Environment(\.openWindow) private var openWindow
@@ -93,3 +123,4 @@ struct AcknowledgementsCommands: Commands {
         return credits
     }
 }
+#endif

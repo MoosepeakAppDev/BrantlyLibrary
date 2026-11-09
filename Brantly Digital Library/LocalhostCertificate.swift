@@ -1,3 +1,5 @@
+// Creates and trusts the certificate for WordIntegrationServer; trust settings are macOS-only.
+#if os(macOS)
 import Foundation
 import Security
 import CryptoKit
@@ -247,3 +249,4 @@ nonisolated enum DER {
         sequence([self.oid(oid)] + (critical ? [boolean(true)] : []) + [element(0x04, value)])
     }
 }
+#endif

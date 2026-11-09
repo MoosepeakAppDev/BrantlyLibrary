@@ -1,3 +1,6 @@
+// Quick Cite returns to and pastes into the frontmost writing app through the
+// Accessibility API, which only exists on macOS.
+#if os(macOS)
 import SwiftUI
 import Observation
 import ApplicationServices
@@ -303,3 +306,4 @@ struct CiteCommands: Commands {
         }
     }
 }
+#endif

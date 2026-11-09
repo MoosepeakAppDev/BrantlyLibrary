@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Security
 import Testing
@@ -52,3 +53,4 @@ struct LocalhostCertificateTests {
         #expect(DER.integer(Data([0x80])) == Data([0x02, 0x02, 0x00, 0x80]))
     }
 }
+#endif

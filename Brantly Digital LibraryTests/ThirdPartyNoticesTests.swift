@@ -5,7 +5,7 @@ import Testing
 @Suite("Third-party notices")
 struct ThirdPartyNoticesTests {
     private func bundled(_ name: String) throws -> String {
-        let url = try #require(WordIntegrationServer.resource(named: name), "\(name) must be bundled")
+        let url = try #require(BundledResource.url(named: name), "\(name) must be bundled")
         return try String(contentsOf: url, encoding: .utf8)
     }
 
