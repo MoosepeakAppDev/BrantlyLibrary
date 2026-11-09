@@ -1,5 +1,7 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 import PDFKit
 import Observation
 
@@ -17,7 +19,9 @@ final class ReaderWorkspace {
     private(set) var dockedSession: PDFReaderSession?
     private(set) var focusedBookID: UUID?
     private var sessions: [UUID: PDFReaderSession] = [:]
+    #if os(macOS)
     private var windows: [UUID: NSWindowController] = [:]
+    #endif
 
     private func session(for book: Book) -> PDFReaderSession {
         if let existing = sessions[book.id] { return existing }
@@ -28,10 +32,12 @@ final class ReaderWorkspace {
 
     func dock(_ book: Book, at placement: ReaderPlacement? = nil) {
         if let placement { self.placement = placement }
+        #if os(macOS)
         if let controller = windows.removeValue(forKey: book.id) {
             controller.window?.contentView = nil
             controller.close()
         }
+        #endif
         dockedBook = book
         dockedSession = session(for: book)
     }
@@ -46,6 +52,7 @@ final class ReaderWorkspace {
         focusedBookID = focusedBookID == book.id ? nil : book.id
     }
 
+    #if os(macOS)
     func detach(_ book: Book) {
         if let controller = windows[book.id] {
             controller.showWindow(nil)
@@ -80,6 +87,13 @@ final class ReaderWorkspace {
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
     }
+    #else
+    /// iPadOS has no detached reader windows yet, so the book opens docked and filling the window.
+    func detach(_ book: Book) {
+        dock(book)
+        focusedBookID = book.id
+    }
+    #endif
 
     func openReference(_ book: Book, pageLabel: String) -> Bool {
         let session = session(for: book)
@@ -96,11 +110,13 @@ final class ReaderWorkspace {
 
     func closeAll() {
         closeDock()
+        #if os(macOS)
         for controller in windows.values {
             controller.window?.contentView = nil
             controller.close()
         }
         windows.removeAll()
+        #endif
         sessions.removeAll()
     }
 }
@@ -117,10 +133,18 @@ struct LibraryWorkspaceView: View {
             } else if readers.focusedBookID != nil {
                 DockedReaderPanel()
             } else if readers.dockedBook != nil, readers.placement == .below {
+                #if os(macOS)
                 VSplitView {
                     LibraryView().frame(minHeight: 260)
                     DockedReaderPanel().frame(minHeight: 240)
                 }
+                #else
+                VStack(spacing: 0) {
+                    LibraryView().frame(minHeight: 260)
+                    Divider()
+                    DockedReaderPanel().frame(minHeight: 240)
+                }
+                #endif
             } else {
                 LibraryView()
             }
@@ -132,13 +156,19 @@ struct LibraryWorkspaceView: View {
 struct DockedReaderPanel: View {
     @Environment(ReaderWorkspace.self) private var readers
 
+    #if os(macOS)
+    private static let supportsDetachedReaders = true
+    #else
+    private static let supportsDetachedReaders = false
+    #endif
+
     @ViewBuilder
     var body: some View {
         if let book = readers.dockedBook, let session = readers.dockedSession {
             ReaderView(book: book, session: session, close: { readers.closeDock() },
                        dockSide: { readers.dock(book, at: .side) },
                        dockBelow: { readers.dock(book, at: .below) },
-                       detach: { readers.detach(book) }, fullScreen: nil,
+                       detach: Self.supportsDetachedReaders ? { readers.detach(book) } : nil, fullScreen: nil,
                        isFocused: readers.focusedBookID == book.id,
                        toggleFocus: { readers.toggleFocus(book) })
                 .id(book.id)

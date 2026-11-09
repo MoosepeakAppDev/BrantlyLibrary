@@ -1,5 +1,7 @@
 import PDFKit
+#if os(macOS)
 import QuickLookUI
+#endif
 import SwiftUI
 
 struct DetailDocumentPreview: View {
@@ -28,7 +30,9 @@ struct DetailDocumentPreview: View {
                                 .monospacedDigit()
                                 .frame(minWidth: 48)
                         }
+                        #if os(macOS)
                         .menuStyle(.borderlessButton)
+                        #endif
                         .fixedSize()
 
                         Button("Zoom in", systemImage: "plus.magnifyingglass") {
@@ -55,16 +59,20 @@ struct DetailDocumentPreview: View {
     }
 }
 
-private struct InlinePDFPreview: NSViewRepresentable {
+private struct InlinePDFPreview {
     let url: URL
     let scale: CGFloat
 
-    func makeNSView(context: Context) -> PDFView {
+    func makePDFView() -> PDFView {
         let view = PDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
+        #if os(macOS)
         view.backgroundColor = .textBackgroundColor
+        #else
+        view.backgroundColor = .systemBackground
+        #endif
         view.document = PDFDocument(url: url)
         view.minScaleFactor = 0.2
         view.maxScaleFactor = 5.0
@@ -72,7 +80,7 @@ private struct InlinePDFPreview: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: PDFView, context: Context) {
+    func update(_ view: PDFView) {
         if view.document?.documentURL != url {
             view.document = PDFDocument(url: url)
         }
@@ -89,6 +97,19 @@ private struct InlinePDFPreview: NSViewRepresentable {
     }
 }
 
+#if os(macOS)
+extension InlinePDFPreview: NSViewRepresentable {
+    func makeNSView(context: Context) -> PDFView { makePDFView() }
+    func updateNSView(_ view: PDFView, context: Context) { update(view) }
+}
+#else
+extension InlinePDFPreview: UIViewRepresentable {
+    func makeUIView(context: Context) -> PDFView { makePDFView() }
+    func updateUIView(_ view: PDFView, context: Context) { update(view) }
+}
+#endif
+
+#if os(macOS)
 private struct InlineQuickLookPreview: NSViewRepresentable {
     let url: URL
 
@@ -121,3 +142,14 @@ private struct InlineQuickLookPreview: NSViewRepresentable {
         (view.subviews.first { $0 is QLPreviewView } as? QLPreviewView)?.previewItem = url as NSURL
     }
 }
+#else
+/// iPadOS Quick Look cannot preview EPUB files, so point to the reader instead.
+private struct InlineQuickLookPreview: View {
+    let url: URL
+
+    var body: some View {
+        ContentUnavailableView("No Preview", systemImage: "book",
+                               description: Text("Open the book to read “\(url.deletingPathExtension().lastPathComponent)”."))
+    }
+}
+#endif
