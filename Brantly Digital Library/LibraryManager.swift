@@ -68,33 +68,82 @@ final class LibraryManager {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var snapshot = try decoder.decode(Library.self, from: data)
+        // Computed once: resolving it per book was a large part of loading a big library.
+        let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        let coverState = Self.coverAvailability(in: root)
         snapshot.books = try snapshot.books.map { book in
             var resolved = book
-            let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
             // Legacy catalogs used absolute paths. Managed files already have UUID names.
             // Reference-only records have no file and keep an empty path.
-            let relative = book.filePath.hasPrefix("/") ? URL(fileURLWithPath: book.filePath).lastPathComponent : book.filePath
-            let file = root.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
-            guard !book.hasFile || file.path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
-            for attachment in book.alternateDocuments {
-                guard attachment.filename == URL(fileURLWithPath: attachment.filename).lastPathComponent,
-                      !attachment.filename.hasPrefix("."),
-                      root.appendingPathComponent(attachment.filename).resolvingSymlinksInPath().path.hasPrefix(base)
-                else { throw LibraryStorageError.invalidPath }
+            var filePath = ""
+            if book.hasFile {
+                let relative = book.filePath.hasPrefix("/")
+                    ? String(book.filePath.split(separator: "/").last ?? "")
+                    : book.filePath
+                if let quick = Self.plainFilePath(base: base, name: relative) {
+                    filePath = quick
+                } else {
+                    let file = root.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
+                    guard file.path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
+                    filePath = file.path
+                }
             }
-            resolved.filePath = book.hasFile ? file.path : ""
+            for attachment in book.alternateDocuments {
+                let plain = Self.plainFilePath(base: base, name: attachment.filename) != nil
+                guard plain || (
+                    attachment.filename == URL(fileURLWithPath: attachment.filename).lastPathComponent
+                        && !attachment.filename.hasPrefix(".")
+                        && root.appendingPathComponent(attachment.filename).resolvingSymlinksInPath().path.hasPrefix(base)
+                ) else { throw LibraryStorageError.invalidPath }
+            }
+            resolved.filePath = filePath
             // Covers live beside the catalog; older catalogs still carry them inline.
             if resolved.coverData == nil {
                 let cover = Self.coverURL(for: book.id, in: root)
-                // Covers that are not downloaded are requested in the background instead of read,
-                // so a cloud library opens without waiting for each one in turn.
-                if CloudFile.isLocal(cover) { resolved.coverData = try? Data(contentsOf: cover) }
-                else { CloudFile.requestDownload(cover) }
+                if let coverState {
+                    // A cloud folder: read only covers that are on this device, and request the
+                    // rest in the background so the library opens without waiting for each one.
+                    switch coverState[cover.lastPathComponent] {
+                    case true?: resolved.coverData = try? Data(contentsOf: cover)
+                    case false?: CloudFile.requestDownload(cover)
+                    case nil: break
+                    }
+                } else {
+                    resolved.coverData = try? Data(contentsOf: cover)
+                }
             }
             return resolved
         }
         snapshot.pathString = root.path
         return snapshot
+    }
+
+    /// For a library in the cloud, which cover files exist and whether each is on this device.
+    /// One directory listing replaces asking about thousands of covers one by one. Returns nil
+    /// for a library on a local disk, where every cover can simply be read.
+    nonisolated private static func coverAvailability(in root: URL) -> [String: Bool]? {
+        guard (try? root.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true else { return nil }
+        let covers = root.appendingPathComponent("Covers", isDirectory: true)
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: covers, includingPropertiesForKeys: [.ubiquitousItemDownloadingStatusKey], options: [.skipsHiddenFiles])) ?? []
+        var state: [String: Bool] = [:]
+        state.reserveCapacity(entries.count)
+        for entry in entries {
+            let status = (try? entry.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus
+            state[entry.lastPathComponent] = status == nil || status == .current
+        }
+        return state
+    }
+
+    /// The full path of a plain file name directly inside the library folder, worked out from the
+    /// text alone. Returns nil for anything unusual (folders, dot-names, or a symbolic link, which
+    /// could point outside the library), which then takes the slower, thorough check.
+    nonisolated private static func plainFilePath(base: String, name: String) -> String? {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { return nil }
+        let path = base + name
+        var info = stat()
+        if lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFLNK { return nil }
+        return path
     }
 
     /// A catalog ready to write, plus cover images that must be written alongside it.
@@ -111,9 +160,15 @@ final class LibraryManager {
         portable.books = try snapshot.books.map { book in
             var stored = book
             if book.hasFile {
-                let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.resolvingSymlinksInPath().path
-                guard path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
-                stored.filePath = String(path.dropFirst(base.count))
+                let remainder = book.filePath.hasPrefix(base) ? String(book.filePath.dropFirst(base.count)) : ""
+                if !remainder.isEmpty, !remainder.contains("/"), !remainder.hasPrefix(".") {
+                    // Already a checked path inside the library, as every loaded book is.
+                    stored.filePath = remainder
+                } else {
+                    let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.resolvingSymlinksInPath().path
+                    guard path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
+                    stored.filePath = String(path.dropFirst(base.count))
+                }
             }
             // Keep image bytes out of catalog.json so each save and History snapshot stays small.
             if let cover = book.coverData {
