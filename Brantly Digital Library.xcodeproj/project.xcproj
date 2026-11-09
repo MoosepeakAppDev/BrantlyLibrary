@@ -94,6 +94,10 @@
       "id": "90817BF4309D12CB00EF43BC",
       "product": "Products/Brantly Digital LibraryTests.xctest",
       "product-type": "bundle.unit-test",
+      "test-host-target": "Brantly Digital Library",
+      "dependencies": [
+        "Brantly Digital Library",
+      ],
       "build-phases": [
         "compile-sources",
         "frameworks",
