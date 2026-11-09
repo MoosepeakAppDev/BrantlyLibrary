@@ -359,6 +359,11 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        #if os(iOS)
+        // The default iPad style slides the sidebar over the book list; balanced shifts the
+        // other columns aside so nothing is covered.
+        .navigationSplitViewStyle(.balanced)
+        #endif
         .inspector(isPresented: $showResearch) {
             ResearchWorkspaceView(close: { showResearch = false })
                 .inspectorColumnWidth(min: 620, ideal: 760, max: 1000)
