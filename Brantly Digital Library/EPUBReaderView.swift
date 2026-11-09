@@ -67,23 +67,17 @@ struct EPUBArchiveLoader {
         let archive = try MetadataZIP(url: url)
         let root = try extractedRoot(bookID: bookID)
         try extractResources(from: archive, to: root)
-        let container = try XMLDocument(
-            data: archive.read("META-INF/container.xml"),
-            options: [.nodeLoadExternalEntitiesNever]
-        )
-        guard let packagePath = try container.nodes(forXPath: "//*[local-name()='rootfile']/@full-path").first?.stringValue else {
+        let container = try XMLTreeElement.parse(archive.read("META-INF/container.xml"))
+        guard let packagePath = container.all("rootfile").compactMap({ $0["full-path"] }).first else {
             throw EPUBLoadError.invalidPackage
         }
-        let package = try XMLDocument(data: archive.read(packagePath), options: [.nodeLoadExternalEntitiesNever])
-        let manifestNodes = try package.nodes(forXPath: "//*[local-name()='manifest']/*[local-name()='item']")
+        let package = try XMLTreeElement.parse(archive.read(packagePath))
         var manifest: [String: String] = [:]
-        for case let item as XMLElement in manifestNodes {
-            guard let id = item.attribute(forName: "id")?.stringValue,
-                  let href = item.attribute(forName: "href")?.stringValue else { continue }
+        for item in package.all("manifest").flatMap({ $0.children("item") }) {
+            guard let id = item["id"], let href = item["href"] else { continue }
             manifest[id] = href
         }
-        let spine = try package.nodes(forXPath: "//*[local-name()='spine']/*[local-name()='itemref']/@idref")
-            .compactMap(\.stringValue)
+        let spine = package.all("spine").flatMap { $0.children("itemref") }.compactMap { $0["idref"] }
         let packageBase = URL(fileURLWithPath: "/" + packagePath).deletingLastPathComponent()
         var chapters: [EPUBChapter] = []
         for id in spine {
@@ -144,9 +138,9 @@ struct EPUBArchiveLoader {
     }
 
     nonisolated private static func chapterTitle(from data: Data) -> String? {
-        guard let document = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]) else { return nil }
-        for path in ["//*[local-name()='h1'][1]", "//*[local-name()='h2'][1]", "//*[local-name()='title'][1]"] {
-            let value = (try? document.nodes(forXPath: path).first?.stringValue)?
+        guard let document = try? XMLTreeElement.parse(data) else { return nil }
+        for name in ["h1", "h2", "title"] {
+            let value = document.all(name).first?.stringValue
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if let value, !value.isEmpty { return value }
         }
@@ -154,10 +148,10 @@ struct EPUBArchiveLoader {
     }
 
     nonisolated private static func searchableText(from data: Data) -> String {
-        guard let document = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]) else {
+        guard let document = try? XMLTreeElement.parse(data) else {
             return String(decoding: data, as: UTF8.self)
         }
-        return (document.rootElement()?.stringValue ?? "")
+        return document.stringValue
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

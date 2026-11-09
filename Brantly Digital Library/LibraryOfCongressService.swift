@@ -27,16 +27,14 @@ struct LibraryOfCongressService {
     }
 
     nonisolated static func parseMARCXML(_ data: Data, isbn: String) -> ExtractedMetadata? {
-        guard let xml = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]),
-              let record = try? xml.nodes(forXPath: "//*[local-name()='recordData']/*[local-name()='record']").first,
-              let element = record as? XMLElement else { return nil }
+        guard let xml = try? XMLTreeElement.parse(data),
+              let element = xml.all("recordData").flatMap({ $0.children("record") }).first else { return nil }
 
-        func fields(_ tag: String) -> [XMLElement] {
-            ((try? element.nodes(forXPath: "./*[local-name()='datafield' and @tag='\(tag)']")) ?? []).compactMap { $0 as? XMLElement }
+        func fields(_ tag: String) -> [XMLTreeElement] {
+            element.children("datafield").filter { $0["tag"] == tag }
         }
-        func values(_ field: XMLElement, _ code: String) -> [String] {
-            ((try? field.nodes(forXPath: "./*[local-name()='subfield' and @code='\(code)']")) ?? [])
-                .compactMap(\.stringValue).compactMap(clean)
+        func values(_ field: XMLTreeElement, _ code: String) -> [String] {
+            field.children("subfield").filter { $0["code"] == code }.map(\.stringValue).compactMap(clean)
         }
         func first(_ tag: String, _ code: String) -> String? {
             fields(tag).compactMap { values($0, code).first }.first
@@ -60,7 +58,7 @@ struct LibraryOfCongressService {
             authors = []
         }
 
-        let publicationField = fields("264").first { $0.attribute(forName: "ind2")?.stringValue == "1" }
+        let publicationField = fields("264").first { $0["ind2"] == "1" }
             ?? fields("260").first
         let places = publicationField.map { values($0, "a").map(cleanPlace) } ?? []
         let publisher = publicationField.flatMap { values($0, "b").first }.map(cleanTrailingPunctuation)

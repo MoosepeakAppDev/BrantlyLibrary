@@ -214,14 +214,16 @@ enum BookMetadataService {
             if CGPDFDictionaryGetStream(catalog, "Metadata", &stream), let stream {
                 var encoding = CGPDFDataFormat.raw
                 if let data = CGPDFStreamCopyData(stream, &encoding), CFDataGetLength(data) < 2_000_000,
-                   let xml = try? XMLDocument(data: data as Data, options: [.nodeLoadExternalEntitiesNever]) {
-                    result.title = result.title ?? xml.firstText("//*[local-name()='title']//*[local-name()='li'][1]")
-                    let authors = xml.texts("//*[local-name()='creator']//*[local-name()='li']")
+                   let xml = try? XMLTreeElement.parse(data as Data) {
+                    // XMP stores most Dublin Core values as rdf:li items of an Alt, Seq, or Bag.
+                    func items(_ name: String) -> [XMLTreeElement] { xml.all(name).flatMap { $0.descendants("li") } }
+                    result.title = result.title ?? firstText(items("title"))
+                    let authors = texts(items("creator"))
                     if result.author == nil, !authors.isEmpty { result.author = ReferenceImporter.normalizedNames(authors) }
-                    result.publicationDate = xml.firstText("//*[local-name()='date']//*[local-name()='li'][1]")
-                        ?? xml.firstText("//*[local-name()='date' and not(*)]")
-                    result.publisher = xml.firstText("//*[local-name()='publisher']//*[local-name()='li'][1]")
-                    result.isbn = xml.texts("//*[local-name()='identifier' or local-name()='ISBN']").compactMap(normalizedISBN).first
+                    result.publicationDate = firstText(items("date"))
+                        ?? firstText(xml.all("date").filter { $0.elementChildren.isEmpty })
+                    result.publisher = firstText(items("publisher"))
+                    result.isbn = texts(xml.all("identifier", "ISBN")).compactMap(normalizedISBN).first
                 }
             }
         }
@@ -308,39 +310,41 @@ enum BookMetadataService {
 
     nonisolated fileprivate static func epub(_ url: URL) throws -> ExtractedMetadata {
         let archive = try MetadataZIP(url: url)
-        let container = try XMLDocument(data: archive.read("META-INF/container.xml"), options: [.nodeLoadExternalEntitiesNever])
-        guard let packagePath = container.firstText("//*[local-name()='rootfile']/@full-path") else { throw MetadataError.unreadable }
-        let package = try XMLDocument(data: archive.read(packagePath), options: [.nodeLoadExternalEntitiesNever])
-        let prefix = "//*[local-name()='metadata']"
-        let authors = package.texts(prefix + "/*[local-name()='creator']")
+        let container = try XMLTreeElement.parse(archive.read("META-INF/container.xml"))
+        guard let packagePath = container.all("rootfile").compactMap({ clean($0["full-path"]) }).first else { throw MetadataError.unreadable }
+        let package = try XMLTreeElement.parse(archive.read(packagePath))
+        func metadata(_ name: String) -> [XMLTreeElement] { package.all("metadata").flatMap { $0.children(name) } }
+        let authors = texts(metadata("creator"))
         var result = ExtractedMetadata(
-            title: package.firstText(prefix + "/*[local-name()='title']"),
+            title: firstText(metadata("title")),
             author: authors.isEmpty ? nil : ReferenceImporter.normalizedNames(authors),
-            publicationDate: package.firstText(prefix + "/*[local-name()='date']"),
-            publisher: package.firstText(prefix + "/*[local-name()='publisher']"),
-            isbn: package.texts(prefix + "/*[local-name()='identifier']").compactMap(normalizedISBN).first
+            publicationDate: firstText(metadata("date")),
+            publisher: firstText(metadata("publisher")),
+            isbn: texts(metadata("identifier")).compactMap(normalizedISBN).first
         )
-        let items = (try? package.nodes(forXPath: "//*[local-name()='manifest']/*[local-name()='item']")) ?? []
-        let legacyID = package.firstText(prefix + "/*[local-name()='meta'][@name='cover']/@content")
-        let cover = items.compactMap { $0 as? XMLElement }.first {
-            ($0.attribute(forName: "properties")?.stringValue?.split(separator: " ").contains("cover-image") ?? false) ||
-            (legacyID != nil && $0.attribute(forName: "id")?.stringValue == legacyID)
+        let items = package.all("manifest").flatMap { $0.children("item") }
+        let legacyID = metadata("meta").filter { $0["name"] == "cover" }.compactMap { clean($0["content"]) }.first
+        let cover = items.first {
+            ($0["properties"]?.split(separator: " ").contains("cover-image") ?? false) ||
+            (legacyID != nil && $0["id"] == legacyID)
         }
-        if let href = cover?.attribute(forName: "href")?.stringValue {
+        if let href = cover?["href"] {
             let base = URL(fileURLWithPath: "/" + packagePath).deletingLastPathComponent()
             let path = base.appendingPathComponent(href.removingPercentEncoding ?? href).standardized.path
             if let data = try? archive.read(String(path.dropFirst())) { result.coverData = thumbnail(data) }
         }
-        let openingIDs = package.texts("//*[local-name()='spine']/*[local-name()='itemref']/@idref").prefix(2)
+        let openingIDs = package.all("spine").flatMap { $0.children("itemref") }.compactMap { clean($0["idref"]) }.prefix(2)
         var sections: [String] = []
         for id in openingIDs {
-            guard let item = items.compactMap({ $0 as? XMLElement }).first(where: { $0.attribute(forName: "id")?.stringValue == id }),
-                  let href = item.attribute(forName: "href")?.stringValue else { continue }
+            guard let item = items.first(where: { $0["id"] == id }),
+                  let href = item["href"] else { continue }
             let base = URL(fileURLWithPath: "/" + packagePath).deletingLastPathComponent()
             let path = base.appendingPathComponent(href.removingPercentEncoding ?? href).standardized.path
             if let data = try? archive.read(String(path.dropFirst())),
-               let section = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]) {
-                sections.append(section.texts("//*[local-name()='p' or local-name()='h1' or local-name()='h2' or local-name()='div'][not(*[local-name()='p' or local-name()='div'])]").joined(separator: "\n"))
+               let section = try? XMLTreeElement.parse(data) {
+                // Innermost text blocks only, so nested divs are not read twice.
+                let blocks = section.all("p", "h1", "h2", "div").filter { $0.children("p", "div").isEmpty }
+                sections.append(texts(blocks).joined(separator: "\n"))
             }
         }
         result = result.fillingGaps(from: parseOpeningPages(sections.joined(separator: "\n")))
@@ -348,12 +352,12 @@ enum BookMetadataService {
     }
 }
 
-private extension XMLDocument {
-    nonisolated func texts(_ xpath: String) -> [String] {
-        ((try? nodes(forXPath: xpath)) ?? []).compactMap { BookMetadataService.clean($0.stringValue) }
+private extension BookMetadataService {
+    nonisolated static func texts(_ elements: [XMLTreeElement]) -> [String] {
+        elements.compactMap { clean($0.stringValue) }
     }
 
-    nonisolated func firstText(_ xpath: String) -> String? { texts(xpath).first }
+    nonisolated static func firstText(_ elements: [XMLTreeElement]) -> String? { texts(elements).first }
 }
 
 // Reads only requested ZIP members in memory. It never extracts paths onto disk.
