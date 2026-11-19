@@ -320,7 +320,7 @@ enum ReferenceImporter {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed.contains(",") { return trimmed }
         let words = trimmed.split(separator: " ").map(String.init)
-        guard words.count > 1 else { return trimmed }
+        guard words.count > 1, !isOrganizationName(words) else { return trimmed }
         // PubMed style "Wakefield AJ": a final all-caps token of 1–3 letters is initials.
         if let last = words.last, last.count <= 3, last == last.uppercased(), last.allSatisfy(\.isLetter) {
             let initials = last.map { "\($0)." }.joined(separator: " ")
@@ -331,6 +331,18 @@ enum ReferenceImporter {
         var familyStart = words.count - 1
         while familyStart > 1, particles.contains(words[familyStart - 1].lowercased()) { familyStart -= 1 }
         return words[familyStart...].joined(separator: " ") + ", " + words[..<familyStart].joined(separator: " ")
+    }
+
+    /// Words that mark a corporate author, which must be kept as written rather than inverted.
+    nonisolated private static let organizationWords: Set<String> = [
+        "organization", "organisation", "association", "institute", "institution", "university", "college",
+        "ministry", "department", "agency", "council", "committee", "commission", "society", "foundation",
+        "group", "bureau", "office", "center", "centre", "corporation", "company", "inc", "ltd", "board",
+        "authority", "administration", "consortium", "federation", "union", "network", "programme", "program",
+    ]
+
+    nonisolated private static func isOrganizationName(_ words: [String]) -> Bool {
+        words.contains { organizationWords.contains($0.lowercased().trimmingCharacters(in: .punctuationCharacters)) }
     }
 
     /// Normalizes author fields without treating the comma inside "Family, Given" as an author separator.
@@ -374,7 +386,7 @@ enum ReferenceImporter {
                 for pattern in ["{\\\(command){\(letter)}}", "{\\\(command)\(letter)}", "\\\(command){\(letter)}", "\\\(command)\(letter)"] {
                     // "\c c" and "\v s" need the space form as well.
                     result = result.replacingOccurrences(of: pattern, with: replacement)
-                    if command.first!.isLetter {
+                    if command.first?.isLetter == true {
                         result = result.replacingOccurrences(of: "\\\(command) \(letter)", with: replacement)
                     }
                 }
