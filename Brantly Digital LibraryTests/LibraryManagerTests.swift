@@ -24,6 +24,7 @@ struct LibraryManagerTests {
         book.rating = 5
         book.tags = ["edited"]
         library.manager.updateBook(book)
+        library.manager.flushPendingSave()
 
         let data = try Data(contentsOf: library.directory.appendingPathComponent("catalog.json"))
         let decoder = JSONDecoder()
@@ -36,6 +37,53 @@ struct LibraryManagerTests {
         #expect(decoded.books.first { $0.id == book.id }?.tags == ["edited"])
     }
 
+    // MARK: Grouped edit saves
+
+    @Test func quickEditsShowAtOnceAndSaveTogether() async throws {
+        let library = try TestLibrary()
+        var book = try library.add("Rated")
+        for rating in 1...4 {
+            book.rating = rating
+            library.manager.updateBook(book)
+        }
+        // Shown immediately, not written yet.
+        #expect(library.manager.books.first?.rating == 4)
+        #expect(library.manager.hasUnsavedEdits)
+        #expect(library.reopened().books.first?.rating == 0)
+
+        // Timers in a background test host can run late, so wait generously.
+        for _ in 0..<100 where library.manager.hasUnsavedEdits {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        #expect(!library.manager.hasUnsavedEdits)
+        #expect(library.reopened().books.first?.rating == 4)
+    }
+
+    @Test func otherSavesIncludeWaitingEdits() throws {
+        let library = try TestLibrary()
+        var book = try library.add("Tagged")
+        book.tags = ["waiting"]
+        library.manager.updateBook(book)
+
+        library.manager.createCollection("Shelf", info: CollectionInfo())
+
+        #expect(!library.manager.hasUnsavedEdits)
+        #expect(library.reopened().books.first?.tags == ["waiting"])
+    }
+
+    @Test func reloadingSavesWaitingEditsFirst() throws {
+        let library = try TestLibrary()
+        var book = try library.add("Flagged")
+        book.rating = 3
+        library.manager.updateBook(book)
+
+        library.manager.reload()
+
+        #expect(library.manager.books.first?.rating == 3)
+        #expect(library.reopened().books.first?.rating == 3)
+    }
+
     @Test func simultaneousEditsKeepBothVersions() throws {
         let library = try TestLibrary()
         var book = try library.add("Original")
@@ -43,8 +91,10 @@ struct LibraryManagerTests {
         var changed = other.books[0]
         changed.title = "Edited on another Mac"
         other.updateBook(changed)
+        other.flushPendingSave()
         book.title = "Edited here"
         library.manager.updateBook(book)
+        library.manager.flushPendingSave()
         #expect(library.manager.errorMessage == nil)
         let titles = Set(library.reopened().books.map(\.title))
         #expect(titles.contains("Edited here"))
@@ -210,6 +260,7 @@ struct LibraryManagerTests {
         for rating in 0..<(LibraryManager.historyRecentCount + 20) {
             book.rating = rating % 6
             library.manager.updateBook(book)
+            library.manager.flushPendingSave()
         }
         #expect(library.manager.errorMessage == nil)
         #expect(library.historyCount() == LibraryManager.historyRecentCount)
@@ -223,6 +274,7 @@ struct LibraryManagerTests {
         for rating in 1...5 {
             book.rating = rating
             library.manager.updateBook(book)
+            library.manager.flushPendingSave()
         }
         #expect(library.manager.errorMessage == nil)
         #expect(library.historyCount() == afterAdding)
@@ -232,6 +284,7 @@ struct LibraryManagerTests {
         var again = try #require(reopened.books.first)
         again.rating = 1
         reopened.updateBook(again)
+        reopened.flushPendingSave()
         #expect(library.historyCount() == afterAdding + 2)
     }
 

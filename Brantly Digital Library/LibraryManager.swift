@@ -38,6 +38,12 @@ final class LibraryManager {
     @ObservationIgnored private var lastHistorySnapshot: Date?
     /// The shortest time, in seconds, between History copies of saved catalogs.
     @ObservationIgnored var historySnapshotInterval: TimeInterval = 300
+    /// Record edits shown on screen but not yet written to the catalog.
+    @ObservationIgnored private(set) var hasUnsavedEdits = false
+    @ObservationIgnored private var pendingSave: Task<Void, Never>?
+    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
+    /// How long record edits wait for more edits before they are saved together.
+    static let editSaveDelay = Duration.milliseconds(600)
     private let remembersLocation: Bool
     private static let bookmarkKey = "libraryFolderBookmark"
 
@@ -69,10 +75,37 @@ final class LibraryManager {
         } catch {
             errorMessage = "Could not load your library: \(error.localizedDescription)"
         }
+        // Edits waiting to be grouped into one save must still be written when the app quits.
+        terminationObserver = NotificationCenter.default.addObserver(forName: .appWillTerminate, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushPendingSave() }
+        }
     }
 
     isolated deinit {
+        pendingSave?.cancel()
+        if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
         for url in scopedURLs { url.stopAccessingSecurityScopedResource() }
+    }
+
+    /// Writes record edits that are waiting to be saved together. Call before anything that
+    /// depends on the catalog on disk being current, such as the app becoming inactive.
+    func flushPendingSave() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        guard hasUnsavedEdits else { return }
+        do { try persist(books) }
+        catch { errorMessage = "Could not save changes: \(error.localizedDescription)" }
+    }
+
+    /// Saves shortly after the last of a run of edits, such as clicking through star ratings.
+    private func scheduleSave() {
+        hasUnsavedEdits = true
+        pendingSave?.cancel()
+        pendingSave = Task { [weak self] in
+            try? await Task.sleep(for: Self.editSaveDelay)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingSave()
+        }
     }
 
     private func decode(_ data: Data, at root: URL) throws -> Library {
@@ -305,6 +338,8 @@ final class LibraryManager {
     }
 
     private func load(from root: URL, createIfMissing: Bool) throws {
+        // Save waiting edits into the current library before replacing what is in memory.
+        flushPendingSave()
         let catalog = root.appendingPathComponent("catalog.json")
         let snapshot: Library
         let data: Data?
@@ -402,6 +437,7 @@ final class LibraryManager {
     }
 
     func copyLibrary(to root: URL) throws {
+        flushPendingSave()
         guard var snapshot = library else { throw LibraryStorageError.unavailable }
         let accessed = root.startAccessingSecurityScopedResource()
         defer { if accessed { root.stopAccessingSecurityScopedResource() } }
@@ -457,7 +493,11 @@ final class LibraryManager {
         try openLibrary(at: root)
     }
 
+    /// Writes the catalog. Every caller builds `updated` from `books`, so waiting record edits are
+    /// saved along with it.
     private func persist(_ updated: [Book], configure: ((inout Library) -> Void)? = nil) throws {
+        pendingSave?.cancel()
+        pendingSave = nil
         guard var snapshot = library else { throw LibraryStorageError.unavailable }
         snapshot.books = updated
         configure?(&snapshot)
@@ -504,6 +544,7 @@ final class LibraryManager {
         if historyDue { lastHistorySnapshot = now }
         if wroteHistory { Self.pruneHistory(in: history) }
         loadedCatalog = savedData
+        hasUnsavedEdits = false
         let released = Self.releasingWrittenCovers(savedSnapshot)
         library = released
         books = released.books
@@ -673,11 +714,8 @@ final class LibraryManager {
     }
 
     func updateBook(_ book: Book) {
-        guard let index = books.firstIndex(where: { $0.id == book.id }) else { return }
-        var updated = books
-        updated[index] = book
-        do { try persist(updated) }
-        catch { errorMessage = "Could not save changes: \(error.localizedDescription)" }
+        guard books.contains(where: { $0.id == book.id }) else { return }
+        updateBooks([book])
     }
 
     var projectNames: [String] {
@@ -863,12 +901,17 @@ final class LibraryManager {
         catch { errorMessage = error.localizedDescription }
     }
 
+    /// Shows the edited records at once and saves them shortly after, together with any other
+    /// edits made in the meantime. Use `flushPendingSave()` when the save must happen now.
     func updateBooks(_ replacements: [Book]) {
+        guard library != nil else {
+            errorMessage = "Could not save changes: \(LibraryStorageError.unavailable.localizedDescription)"
+            return
+        }
         let byID = Dictionary(replacements.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        do {
-            try persist(books.map { byID[$0.id] ?? $0 })
-            errorMessage = nil
-        } catch { errorMessage = "Could not save changes: \(error.localizedDescription)" }
+        books = books.map { byID[$0.id] ?? $0 }
+        errorMessage = nil
+        scheduleSave()
     }
 
     /// Re-runs category suggestions for records whose category or genre the user did not choose.
@@ -880,7 +923,10 @@ final class LibraryManager {
             let suggested = BookCategorySuggester.applySuggestions(to: book, clearingUnsupported: true)
             return suggested.category != book.category || suggested.genre != book.genre ? suggested : nil
         }
-        if !changed.isEmpty { updateBooks(changed) }
+        if !changed.isEmpty {
+            updateBooks(changed)
+            flushPendingSave()
+        }
         return errorMessage == nil ? changed.count : 0
     }
 

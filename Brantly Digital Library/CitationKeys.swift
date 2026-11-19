@@ -63,7 +63,11 @@ extension LibraryManager {
         let current = selection.compactMap { book in books.first { $0.id == book.id } ?? book }
         let keyed = CitationKeys.assigningMissing(current, library: books)
         let changed = zip(current, keyed).filter { $0.research.citationKey != $1.research.citationKey }.map(\.1)
-        if !changed.isEmpty { updateBooks(changed) }
+        if !changed.isEmpty {
+            // Keys may go straight into a document, so store them before returning.
+            updateBooks(changed)
+            flushPendingSave()
+        }
         return keyed
     }
 }

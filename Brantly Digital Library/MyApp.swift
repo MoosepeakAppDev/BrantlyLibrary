@@ -12,8 +12,19 @@ struct BrantlyDigitalLibraryApp: App {
     @State private var wordIntegration = WordIntegrationServer()
     @State private var wordSetup = WordAddInSetup()
     #endif
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
+        platformScenes
+            .onChange(of: scenePhase) { _, phase in
+                // Record edits are saved in groups; write any that are waiting before the app
+                // is hidden, suspended, or closed.
+                if phase != .active { libraryManager.flushPendingSave() }
+            }
+    }
+
+    @SceneBuilder
+    private var platformScenes: some Scene {
         #if os(macOS)
         macOSScenes
         #else

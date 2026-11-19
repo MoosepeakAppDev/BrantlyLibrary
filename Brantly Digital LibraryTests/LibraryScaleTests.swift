@@ -63,8 +63,8 @@ struct LibraryScaleTests {
         let target = try #require(manager.books.first)
         var edited = target
         edited.rating = 4
-        let save = clock.measure { manager.updateBook(edited) }
-        let secondSave = clock.measure { manager.updateBook(edited) }
+        let save = clock.measure { manager.updateBook(edited); manager.flushPendingSave() }
+        let secondSave = clock.measure { manager.updateBook(edited); manager.flushPendingSave() }
 
         let books = manager.books
         let search = clock.measure {

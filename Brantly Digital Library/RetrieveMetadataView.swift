@@ -97,6 +97,7 @@ struct RetrieveMetadataView: View {
             // One catalog save for the whole batch.
             if !updated.isEmpty {
                 library.updateBooks(updated)
+                library.flushPendingSave()
                 saved = library.errorMessage == nil
             }
         }

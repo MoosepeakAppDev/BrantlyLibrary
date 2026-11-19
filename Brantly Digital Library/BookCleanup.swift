@@ -411,6 +411,7 @@ final class BookCleanup {
         case .library:
             let changed = zip(chosen, records).filter { $0.0.original != $0.1 }.map(\.1)
             library.updateBooks(changed)
+            library.flushPendingSave()
             resultMessage = library.errorMessage ?? "Updated \(changed.count) record\(changed.count == 1 ? "" : "s")."
             if library.errorMessage == nil {
                 for record in changed {

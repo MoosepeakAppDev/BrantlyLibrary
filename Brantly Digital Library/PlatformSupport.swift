@@ -20,6 +20,17 @@ typealias PlatformView = NSView
 typealias PlatformView = UIView
 #endif
 
+extension Notification.Name {
+    /// Posted on the main thread just before the app quits.
+    static var appWillTerminate: Notification.Name {
+        #if os(macOS)
+        NSApplication.willTerminateNotification
+        #else
+        UIApplication.willTerminateNotification
+        #endif
+    }
+}
+
 /// Hosts an AppKit or UIKit view that its owner keeps alive across SwiftUI updates,
 /// such as a reader session's PDF or web view.
 struct HostedPlatformView<Content: PlatformView> {
