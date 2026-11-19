@@ -15,6 +15,27 @@ struct LibraryManagerTests {
         #expect((stored["filePath"] as? String)?.hasPrefix("/") == false)
     }
 
+    /// Saves reuse each unchanged record's JSON; the result must match encoding the whole catalog.
+    @Test func reusedRecordJSONMatchesAFullEncode() throws {
+        let library = try TestLibrary()
+        var book = try library.add("First")
+        try library.add("Second")
+        library.manager.createCollection("Shelf", info: CollectionInfo(), adding: [book.id])
+        book.rating = 5
+        book.tags = ["edited"]
+        library.manager.updateBook(book)
+
+        let data = try Data(contentsOf: library.directory.appendingPathComponent("catalog.json"))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        let decoded = try decoder.decode(Library.self, from: data)
+        #expect(try encoder.encode(decoded) == data)
+        #expect(decoded.books.first { $0.id == book.id }?.tags == ["edited"])
+    }
+
     @Test func simultaneousEditsKeepBothVersions() throws {
         let library = try TestLibrary()
         var book = try library.add("Original")

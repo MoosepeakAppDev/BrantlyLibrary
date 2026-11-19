@@ -50,7 +50,7 @@ struct LibraryScaleTests {
         return root
     }
 
-    @Test func measuresLoadSaveFilterAndSort() throws {
+    @Test func measuresLoadSaveFilterAndSort() async throws {
         let clock = ContinuousClock()
         let root = try Self.makeLibrary()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -58,6 +58,7 @@ struct LibraryScaleTests {
         var manager: LibraryManager!
         let load = clock.measure { manager = LibraryManager(directory: root) }
         #expect(manager.books.count == Self.bookCount + Self.articleCount)
+        let prepare = await clock.measure { await manager.finishPreparingSaves() }
 
         let target = try #require(manager.books.first)
         var edited = target
@@ -75,7 +76,7 @@ struct LibraryScaleTests {
         let sortByTitle = clock.measure { _ = BookSorter.sorted(books, by: .name, ascending: true) }
         let sortByDate = clock.measure { _ = BookSorter.sorted(books, by: .dateAdded, ascending: false) }
 
-        print("SCALE load=\(load) firstSave=\(save) secondSave=\(secondSave) search=\(search) sortTitle=\(sortByTitle) sortDate=\(sortByDate) books=\(books.count)")
+        print("SCALE load=\(load) prepare=\(prepare) firstSave=\(save) secondSave=\(secondSave) search=\(search) sortTitle=\(sortByTitle) sortDate=\(sortByDate) books=\(books.count)")
         #expect(manager.errorMessage == nil)
     }
 

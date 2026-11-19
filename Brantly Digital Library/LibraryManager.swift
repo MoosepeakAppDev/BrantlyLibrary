@@ -24,9 +24,12 @@ final class LibraryManager {
     private var loadedCatalog: Data?
     private var scopedURLs: [URL] = []
     /// Hashes of covers known to match disk, so unchanged covers are not reread on every save.
-    private var savedCovers: [String: Int] = [:]
+    @ObservationIgnored private var savedCovers: [String: Int] = [:]
     /// Whether the catalog as loaded has already been copied to History in this session.
     private var loadedSnapshotArchived = false
+    /// Each record's JSON as last written, so a save re-encodes only the records that changed.
+    @ObservationIgnored private var encodedBooks: [UUID: (book: Book, json: Data)] = [:]
+    @ObservationIgnored private var prepareTask: Task<Void, Never>?
     private let remembersLocation: Bool
     private static let bookmarkKey = "libraryFolderBookmark"
 
@@ -158,30 +161,91 @@ final class LibraryManager {
         let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         var covers: [(url: URL, data: Data)] = []
         portable.books = try snapshot.books.map { book in
-            var stored = book
-            if book.hasFile {
-                let remainder = book.filePath.hasPrefix(base) ? String(book.filePath.dropFirst(base.count)) : ""
-                if !remainder.isEmpty, !remainder.contains("/"), !remainder.hasPrefix(".") {
-                    // Already a checked path inside the library, as every loaded book is.
-                    stored.filePath = remainder
-                } else {
-                    let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.resolvingSymlinksInPath().path
-                    guard path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
-                    stored.filePath = String(path.dropFirst(base.count))
-                }
-            }
             // Keep image bytes out of catalog.json so each save and History snapshot stays small.
             if let cover = book.coverData {
                 let url = Self.coverURL(for: book.id, in: root)
                 if savedCovers[url.path] != cover.hashValue { covers.append((url, cover)) }
-                stored.coverData = nil
             }
-            return stored
+            return try Self.portable(book, base: base)
         }
+        return EncodedCatalog(data: try encodeCatalog(portable), covers: covers)
+    }
+
+    /// Waits until every loaded record's JSON is ready for quick saves.
+    func finishPreparingSaves() async { await prepareTask?.value }
+
+    /// The record as catalog.json stores it: a path relative to the library folder and no cover.
+    /// - Parameter base: The library folder's resolved path, ending in "/".
+    private static func portable(_ book: Book, base: String) throws -> Book {
+        var stored = book
+        if book.hasFile {
+            let remainder = book.filePath.hasPrefix(base) ? String(book.filePath.dropFirst(base.count)) : ""
+            if !remainder.isEmpty, !remainder.contains("/"), !remainder.hasPrefix(".") {
+                // Already a checked path inside the library, as every loaded book is.
+                stored.filePath = remainder
+            } else {
+                let path = URL(fileURLWithPath: book.filePath).standardizedFileURL.resolvingSymlinksInPath().path
+                guard path.hasPrefix(base) else { throw LibraryStorageError.invalidPath }
+                stored.filePath = String(path.dropFirst(base.count))
+            }
+        }
+        stored.coverData = nil
+        return stored
+    }
+
+    /// Encodes the loaded records a few hundred at a time, between other work, so the first save
+    /// after opening a large library is as quick as later ones.
+    private func prepareEncodedBooks() {
+        prepareTask?.cancel()
+        let books = books
+        let base = directory.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        prepareTask = Task { [weak self] in
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting = [.sortedKeys]
+            for start in stride(from: 0, to: books.count, by: 300) {
+                // Yield rather than sleep: timers in a background app can be delayed for a long time.
+                await Task.yield()
+                guard let self, !Task.isCancelled else { return }
+                for book in books[start..<min(start + 300, books.count)] where self.encodedBooks[book.id] == nil {
+                    guard let stored = try? Self.portable(book, base: base),
+                          let json = try? encoder.encode(stored) else { continue }
+                    self.encodedBooks[book.id] = (stored, json)
+                }
+            }
+        }
+    }
+
+    /// Encodes the catalog exactly as `JSONEncoder` would, reusing the JSON of unchanged records.
+    /// Encoding every record was most of the cost of saving a large library after a single edit.
+    private func encodeCatalog(_ portable: Library) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
-        return EncodedCatalog(data: try encoder.encode(portable), covers: covers)
+        var shell = portable
+        shell.books = []
+        let head = try encoder.encode(shell)
+        // With sorted keys, "books" is the first key, so the records go right after this prefix.
+        let opening = Data(#"{"books":["#.utf8)
+        guard head.starts(with: opening + Data("]".utf8)) else { return try encoder.encode(portable) }
+
+        var cache: [UUID: (book: Book, json: Data)] = [:]
+        cache.reserveCapacity(portable.books.count)
+        var data = opening
+        for (index, book) in portable.books.enumerated() {
+            let json: Data
+            if let cached = encodedBooks[book.id], cached.book == book {
+                json = cached.json
+            } else {
+                json = try encoder.encode(book)
+            }
+            cache[book.id] = (book, json)
+            if index > 0 { data.append(UInt8(ascii: ",")) }
+            data.append(json)
+        }
+        data.append(head.dropFirst(opening.count))
+        encodedBooks = cache
+        return data
     }
 
     private static func coverURL(for id: UUID, in root: URL) -> URL {
@@ -231,6 +295,7 @@ final class LibraryManager {
         loadedSnapshotArchived = false
         books = snapshot.books
         errorMessage = nil
+        prepareEncodedBooks()
     }
 
     /// True when `data` differs from the catalog this session last loaded or saved, meaning
