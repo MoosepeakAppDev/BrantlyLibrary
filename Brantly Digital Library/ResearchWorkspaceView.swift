@@ -523,6 +523,7 @@ private struct ResearchModePicker: View {
 }
 
 struct ResearchCover: View {
+    @Environment(LibraryManager.self) private var library
     let book: Book
     var height: CGFloat = 190
     @State private var image: PlatformImage?
@@ -533,8 +534,8 @@ struct ResearchCover: View {
         }
         .frame(height: height).frame(maxWidth: .infinity)
         .accessibilityLabel("Open \(book.title)")
-        .task(id: book.id) {
-            image = book.coverData.flatMap(PlatformImage.init(data:))
+        .task(id: library.coverKey(for: book)) {
+            image = await library.coverData(for: book).flatMap(PlatformImage.init(data:))
             if image == nil, book.hasFile, book.format == .pdf {
                 image = PDFDocument(url: URL(fileURLWithPath: book.filePath))?.page(at: 0)?
                     .thumbnail(of: CGSize(width: 220, height: 290), for: .cropBox)

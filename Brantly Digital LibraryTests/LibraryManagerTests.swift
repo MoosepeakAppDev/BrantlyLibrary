@@ -160,14 +160,47 @@ struct LibraryManagerTests {
         #expect(FileManager.default.fileExists(atPath: a.filePath))
     }
 
-    @Test func coversAreStoredOutsideTheCatalog() throws {
+    @Test func mergingKeepsACoverFromAnotherRecord() async throws {
+        let library = try TestLibrary()
+        let cover = Data(repeating: 9, count: 5_000)
+        let keep = try library.add("Same work", author: "Doe, Jane")
+        try library.add("Same work", author: "Doe, Jane") { $0.coverData = cover }
+        let ids = Set(library.manager.books.map(\.id))
+
+        library.manager.mergeBooks(ids, keeping: keep.id)
+
+        let merged = try #require(library.reopened().books.first)
+        #expect(merged.id == keep.id && merged.coverIsStored)
+        #expect(await library.manager.coverData(for: merged) == cover)
+    }
+
+    @Test func copyingALibraryCopiesSavedCovers() async throws {
+        let library = try TestLibrary()
+        let cover = Data(repeating: 4, count: 5_000)
+        try library.add("Covered") { $0.coverData = cover }
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("Copy-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+
+        try library.manager.copyLibrary(to: destination)
+
+        let copied = try #require(LibraryManager(directory: destination).books.first)
+        #expect(copied.coverIsStored)
+        #expect(await library.manager.coverData(for: copied) == cover)
+    }
+
+    @Test func coversAreStoredOutsideTheCatalog() async throws {
         let library = try TestLibrary()
         let cover = Data(repeating: 7, count: 20_000)
         let book = try library.add("Covered") { $0.coverData = cover }
         let catalog = try String(contentsOf: library.directory.appendingPathComponent("catalog.json"), encoding: .utf8)
         #expect(!catalog.contains("coverData"))
         #expect(FileManager.default.fileExists(atPath: library.directory.appendingPathComponent("Covers/\(book.id.uuidString).cover").path))
-        #expect(library.reopened().books.first?.coverData == cover)
+        // Saved covers are read when shown rather than kept in memory.
+        #expect(library.manager.books.first?.coverData == nil)
+        let reopened = library.reopened()
+        let stored = try #require(reopened.books.first)
+        #expect(stored.coverData == nil && stored.coverIsStored)
+        #expect(await reopened.coverData(for: stored) == cover)
     }
 
     @Test func historyIsCapped() throws {

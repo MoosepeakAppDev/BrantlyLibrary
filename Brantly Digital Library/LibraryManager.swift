@@ -23,8 +23,12 @@ final class LibraryManager {
     private var library: Library?
     private var loadedCatalog: Data?
     private var scopedURLs: [URL] = []
-    /// Hashes of covers known to match disk, so unchanged covers are not reread on every save.
-    @ObservationIgnored private var savedCovers: [String: Int] = [:]
+    /// Recently shown covers, so scrolling back does not read them from disk again.
+    @ObservationIgnored private let coverCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.countLimit = 400
+        return cache
+    }()
     /// Whether the catalog as loaded has already been copied to History in this session.
     private var loadedSnapshotArchived = false
     /// Each record's JSON as last written, so a save re-encodes only the records that changed.
@@ -77,7 +81,7 @@ final class LibraryManager {
         var snapshot = try decoder.decode(Library.self, from: data)
         // Computed once: resolving it per book was a large part of loading a big library.
         let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
-        let coverState = Self.coverAvailability(in: root)
+        let storedCovers = Self.storedCoverIDs(in: root)
         snapshot.books = try snapshot.books.map { book in
             var resolved = book
             // Legacy catalogs used absolute paths. Managed files already have UUID names.
@@ -104,42 +108,62 @@ final class LibraryManager {
                 ) else { throw LibraryStorageError.invalidPath }
             }
             resolved.filePath = filePath
-            // Covers live beside the catalog; older catalogs still carry them inline.
-            if resolved.coverData == nil {
-                let cover = Self.coverURL(for: book.id, in: root)
-                if let coverState {
-                    // A cloud folder: read only covers that are on this device, and request the
-                    // rest in the background so the library opens without waiting for each one.
-                    switch coverState[cover.lastPathComponent] {
-                    case true?: resolved.coverData = try? Data(contentsOf: cover)
-                    case false?: CloudFile.requestDownload(cover)
-                    case nil: break
-                    }
-                } else {
-                    resolved.coverData = try? Data(contentsOf: cover)
-                }
-            }
+            // Covers live beside the catalog and are read when shown; older catalogs still carry
+            // them inline until the next save moves them out.
+            resolved.coverIsStored = storedCovers.contains(book.id.uuidString)
             return resolved
         }
         snapshot.pathString = root.path
         return snapshot
     }
 
-    /// For a library in the cloud, which cover files exist and whether each is on this device.
-    /// One directory listing replaces asking about thousands of covers one by one. Returns nil
-    /// for a library on a local disk, where every cover can simply be read.
-    nonisolated private static func coverAvailability(in root: URL) -> [String: Bool]? {
-        guard (try? root.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true else { return nil }
+    /// The IDs of records with a cover file, from one listing of the Covers folder, including
+    /// covers in the cloud that are not on this device yet.
+    nonisolated private static func storedCoverIDs(in root: URL) -> Set<String> {
         let covers = root.appendingPathComponent("Covers", isDirectory: true)
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: covers, includingPropertiesForKeys: [.ubiquitousItemDownloadingStatusKey], options: [.skipsHiddenFiles])) ?? []
-        var state: [String: Bool] = [:]
-        state.reserveCapacity(entries.count)
-        for entry in entries {
-            let status = (try? entry.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus
-            state[entry.lastPathComponent] = status == nil || status == .current
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: covers.path)) ?? []
+        var ids = Set<String>(minimumCapacity: names.count)
+        for var name in names {
+            // Older iCloud Drive versions list a file that is not downloaded as ".Name.icloud".
+            if name.hasPrefix("."), name.hasSuffix(".icloud") { name = String(name.dropFirst().dropLast(7)) }
+            if name.hasSuffix(".cover") { ids.insert(String(name.dropLast(6))) }
         }
-        return state
+        return ids
+    }
+
+    /// The record's cover image, read from the Covers folder when it is not already in memory.
+    /// Returns nil for a cover that is still in the cloud, and asks for it to be downloaded.
+    func coverData(for book: Book) async -> Data? {
+        if let data = book.coverData { return data }
+        guard book.coverIsStored else { return nil }
+        let url = Self.coverURL(for: book.id, in: directory)
+        if let cached = coverCache.object(forKey: url.path as NSString) { return cached as Data }
+        let data = await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard CloudFile.isLocal(url) else {
+                CloudFile.requestDownload(url)
+                return nil
+            }
+            return try? Data(contentsOf: url)
+        }.value
+        if let data { coverCache.setObject(data as NSData, forKey: url.path as NSString) }
+        return data
+    }
+
+    /// Changes whenever covers are written, so views showing a replaced cover read it again.
+    private(set) var coverRevision = 0
+
+    /// Identifies the cover a view shows; use it as the `task` ID that loads the image.
+    func coverKey(for book: Book) -> [Int] {
+        [book.id.hashValue, book.coverIsStored ? 1 : 0, book.coverData?.hashValue ?? 0, coverRevision]
+    }
+
+    /// The record with its stored cover read into `coverData`, for operations that copy a cover
+    /// from one record to another.
+    func withLoadedCover(_ book: Book) -> Book {
+        guard book.coverData == nil, book.coverIsStored else { return book }
+        var loaded = book
+        loaded.coverData = try? Data(contentsOf: Self.coverURL(for: book.id, in: directory))
+        return loaded
     }
 
     /// The full path of a plain file name directly inside the library folder, worked out from the
@@ -166,10 +190,8 @@ final class LibraryManager {
         var covers: [(url: URL, data: Data)] = []
         portable.books = try snapshot.books.map { book in
             // Keep image bytes out of catalog.json so each save and History snapshot stays small.
-            if let cover = book.coverData {
-                let url = Self.coverURL(for: book.id, in: root)
-                if savedCovers[url.path] != cover.hashValue { covers.append((url, cover)) }
-            }
+            // Only covers not yet written are in memory; saved ones are already in Covers.
+            if let cover = book.coverData { covers.append((Self.coverURL(for: book.id, in: root), cover)) }
             return try Self.portable(book, base: base)
         }
         return EncodedCatalog(data: try encodeCatalog(portable), covers: covers)
@@ -266,9 +288,20 @@ final class LibraryManager {
                 try cover.data.write(to: cover.url, options: .atomic)
                 written.append(cover.url)
             }
-            savedCovers[cover.url.path] = cover.data.hashValue
+            coverCache.setObject(cover.data as NSData, forKey: cover.url.path as NSString)
         }
+        if !written.isEmpty { coverRevision += 1 }
         return written
+    }
+
+    /// Drops cover bytes that are now in the Covers folder, so records in memory stay small.
+    private static func releasingWrittenCovers(_ snapshot: Library) -> Library {
+        var released = snapshot
+        for index in released.books.indices where released.books[index].coverData != nil {
+            released.books[index].coverData = nil
+            released.books[index].coverIsStored = true
+        }
+        return released
     }
 
     private func load(from root: URL, createIfMissing: Bool) throws {
@@ -378,6 +411,21 @@ final class LibraryManager {
         guard try Data(contentsOf: directory.appendingPathComponent("catalog.json")) == loadedCatalog else { throw LibraryStorageError.changed }
         var created: [URL] = []
         do {
+            // Saved covers are not in memory, so copy their files; unsaved ones are written below.
+            let coverFolder = root.appendingPathComponent("Covers", isDirectory: true)
+            var madeCoverFolder = false
+            for book in books where book.coverIsStored && book.coverData == nil {
+                let source = Self.coverURL(for: book.id, in: directory)
+                guard FileManager.default.fileExists(atPath: source.path) else { continue }
+                if !madeCoverFolder {
+                    try FileManager.default.createDirectory(at: coverFolder, withIntermediateDirectories: true)
+                    created.append(coverFolder)
+                    madeCoverFolder = true
+                }
+                let destination = Self.coverURL(for: book.id, in: root)
+                try FileManager.default.copyItem(at: source, to: destination)
+                created.append(destination)
+            }
             snapshot.books = try books.map { book in
                 guard book.hasFile else { return book }
                 let source = URL(fileURLWithPath: book.filePath)
@@ -456,8 +504,9 @@ final class LibraryManager {
         if historyDue { lastHistorySnapshot = now }
         if wroteHistory { Self.pruneHistory(in: history) }
         loadedCatalog = savedData
-        library = savedSnapshot
-        books = savedSnapshot.books
+        let released = Self.releasingWrittenCovers(savedSnapshot)
+        library = released
+        books = released.books
     }
 
     /// Three-way merges a catalog changed on another Mac. Independent record changes combine.
@@ -804,7 +853,8 @@ final class LibraryManager {
             errorMessage = "These sources do not have matching identifiers or titles and authors. Review them before merging."
             return
         }
-        let merged = ResearchUtilities.merge(primary, others: others)
+        // A primary without a cover may take one from another record, whose cover is on disk.
+        let merged = ResearchUtilities.merge(primary, others: primary.hasCover ? others : others.map(withLoadedCover))
         let updated = books.compactMap { book -> Book? in
             if book.id == primaryID { return merged }
             return ids.contains(book.id) ? nil : book

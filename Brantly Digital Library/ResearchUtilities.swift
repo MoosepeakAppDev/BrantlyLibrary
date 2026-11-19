@@ -68,7 +68,7 @@ enum ResearchUtilities {
         return ([book.publisher, book.isbn, book.publicationDateText, book.publicationPlace, book.description]
             .filter { !($0?.isEmpty ?? true) }.count) +
             [r.doi, r.container, r.volume, r.issue, r.pages, r.editors, r.issn, r.url, r.notes, r.findings]
-            .filter { !$0.isEmpty }.count + book.tags.count + r.projects.count + (book.coverData == nil ? 0 : 1)
+            .filter { !$0.isEmpty }.count + book.tags.count + r.projects.count + (book.hasCover ? 1 : 0)
     }
 
     /// Identity keys used to recognize the same work: DOI, ISBN, and title with author.
@@ -101,7 +101,7 @@ enum ResearchUtilities {
             for path in [\Book.publisher, \.isbn, \.publicationDateText, \.publicationPlace, \.description, \.series] {
                 if result[keyPath: path]?.isEmpty ?? true { result[keyPath: path] = other[keyPath: path] }
             }
-            if result.coverData == nil { result.coverData = other.coverData }
+            if !result.hasCover { result.coverData = other.coverData }
             for path in [\ResearchMetadata.doi, \.container, \.volume, \.issue, \.pages, \.edition, \.editors,
                          \.issn, \.url, \.institution, \.thesisType, \.reportNumber, \.accessed, \.pmid, \.arxivID, \.citationKey] {
                 if result.research[keyPath: path].isEmpty { result.research[keyPath: path] = other.research[keyPath: path] }

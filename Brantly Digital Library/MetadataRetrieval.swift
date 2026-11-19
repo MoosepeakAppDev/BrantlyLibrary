@@ -250,7 +250,7 @@ enum MetadataRetrieval {
         for path in [\Book.publisher, \.isbn, \.publicationDateText, \.publicationPlace, \.description] {
             if result[keyPath: path]?.isEmpty ?? true, let value = online[keyPath: path], !value.isEmpty { result[keyPath: path] = value }
         }
-        if result.coverData == nil { result.coverData = online.coverData }
+        if !result.hasCover { result.coverData = online.coverData }
         for path in [\ResearchMetadata.doi, \.container, \.volume, \.issue, \.pages, \.edition, \.editors, \.issn, \.url,
                      \.institution, \.thesisType, \.reportNumber, \.pmid, \.arxivID, \.metadataSource] {
             if result.research[keyPath: path].isEmpty { result.research[keyPath: path] = online.research[keyPath: path] }

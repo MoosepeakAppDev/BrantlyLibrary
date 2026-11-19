@@ -79,10 +79,22 @@ struct Book: Identifiable, Hashable, Codable {
     var publicationDateText: String?
     var publicationPlace: String?
     var copyrightYear: String?
+    /// A cover image not yet written to the library's Covers folder, such as one just found by a
+    /// metadata lookup. Saved covers are read on demand through `LibraryManager.coverData(for:)`.
     var coverData: Data?
     var research = ResearchMetadata()
     var alternateDocuments: [AlternateDocument] = []
-    
+    private var storedCover = Uncompared(false)
+
+    /// Whether the Covers folder holds this record's cover. Not saved in the catalog, and ignored
+    /// when records are compared, since it describes the folder rather than the record.
+    nonisolated var coverIsStored: Bool {
+        get { storedCover.value }
+        set { storedCover.value = newValue }
+    }
+
+    nonisolated var hasCover: Bool { coverData != nil || coverIsStored }
+
     init(
         title: String,
         author: String,
@@ -188,6 +200,15 @@ struct Book: Identifiable, Hashable, Codable {
         try container.encode(research, forKey: .research)
         try container.encode(alternateDocuments, forKey: .alternateDocuments)
     }
+}
+
+/// A value that always compares equal and adds nothing to a hash, for bookkeeping that should not
+/// make two otherwise identical values differ.
+nonisolated struct Uncompared<Value>: Hashable {
+    var value: Value
+    init(_ value: Value) { self.value = value }
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+    func hash(into hasher: inout Hasher) {}
 }
 
 extension Book {

@@ -349,7 +349,8 @@ struct LibraryView: View {
         .sheet(item: $conflictBook) { conflict in
             if let originalID = conflict.conflictOf,
                let original = library.books.first(where: { $0.id == originalID }) {
-                ConflictResolutionView(original: original, conflict: conflict)
+                // Either record's cover may be chosen, so both are read into memory here.
+                ConflictResolutionView(original: library.withLoadedCover(original), conflict: library.withLoadedCover(conflict))
             } else {
                 ContentUnavailableView("Original Record Unavailable", systemImage: "exclamationmark.triangle")
             }
@@ -1108,6 +1109,7 @@ private struct BookshelfHeader: View {
 }
 
 private struct BookCard: View {
+    @Environment(LibraryManager.self) private var library
     let book: Book
     let selected: Bool
     @State private var coverImage: PlatformImage?
@@ -1180,7 +1182,7 @@ private struct BookCard: View {
         .padding(10)
         .background(selected ? Color.teal.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
-        .task(id: book.coverData) { coverImage = book.coverData.flatMap(PlatformImage.init(data:)) }
+        .task(id: library.coverKey(for: book)) { coverImage = await library.coverData(for: book).flatMap(PlatformImage.init(data:)) }
     }
 }
 
@@ -1191,6 +1193,8 @@ struct EditMetadataView: View {
     @State private var draft: Book
     @State private var isLoadingMetadata = false
     @State private var metadataMessage: String?
+    /// The saved cover, shown until a lookup finds a new one.
+    @State private var storedCover: PlatformImage?
     let compact: Bool
     let close: (() -> Void)?
     /// The category and genre the save compares against; a fresh automatic suggestion replaces the originals
@@ -1264,7 +1268,7 @@ struct EditMetadataView: View {
                     }
                 }
                 Section("Summary and cover") {
-                    if let data = draft.coverData, let image = PlatformImage(data: data) {
+                    if let image = draft.coverData.flatMap(PlatformImage.init(data:)) ?? storedCover {
                         Image(platformImage: image).resizable().scaledToFit().frame(height: 120)
                             .accessibilityLabel("Extracted cover preview")
                     }
@@ -1279,6 +1283,7 @@ struct EditMetadataView: View {
             .textFieldStyle(.roundedBorder)
             .padding(.horizontal, 12)
             .disabled(isLoadingMetadata)
+            .task(id: draft.id) { storedCover = await library.coverData(for: draft).flatMap(PlatformImage.init(data:)) }
             .navigationTitle("Edit metadata")
             .toolbar {
                 if !compact {

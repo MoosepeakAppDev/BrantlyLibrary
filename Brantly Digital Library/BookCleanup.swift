@@ -118,7 +118,7 @@ enum BookMatcher {
         if let keywords = metadata.keywords {
             result.tags = Array(Set(result.tags + keywords.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })).sorted()
         }
-        if result.coverData == nil { result.coverData = metadata.coverData }
+        if !result.hasCover { result.coverData = metadata.coverData }
         result.research.metadataSource = "Library of Congress / Open Library"
         return BookCategorySuggester.applySuggestions(
             to: result, classifications: metadata.classifications ?? [], catalogHint: metadata.suggestedCategory
@@ -185,7 +185,7 @@ enum BookMatcher {
             changed.insert(.publication)
         }
         if original.description != proposed.description || original.tags != proposed.tags
-            || (original.coverData == nil) != (proposed.coverData == nil) { changed.insert(.extras) }
+            || original.hasCover != proposed.hasCover { changed.insert(.extras) }
         if original.category != proposed.category || original.genre != proposed.genre { changed.insert(.category) }
         return changed
     }
