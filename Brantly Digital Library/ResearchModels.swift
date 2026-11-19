@@ -1,6 +1,6 @@
 import Foundation
 
-enum ReferenceKind: String, Codable, CaseIterable, Identifiable {
+nonisolated enum ReferenceKind: String, Codable, CaseIterable, Identifiable {
     // Raw values are stored in catalogs; add new cases rather than renaming existing ones.
     case book = "Book", chapter = "Book chapter", article = "Journal article", thesis = "Dissertation", report = "Report"
     case conference = "Conference paper", preprint = "Preprint", webpage = "Web page"
@@ -38,12 +38,12 @@ enum ReferenceKind: String, Codable, CaseIterable, Identifiable {
     var isPartOfContainer: Bool { ![.book, .thesis, .report].contains(self) }
 }
 
-enum ReadingStage: String, Codable, CaseIterable, Identifiable {
+nonisolated enum ReadingStage: String, Codable, CaseIterable, Identifiable {
     case inbox = "Inbox", toRead = "To read", reading = "Reading", reviewed = "Reviewed", cited = "Cited"
     var id: Self { self }
 }
 
-struct ResearchMetadata: Codable, Hashable {
+nonisolated struct ResearchMetadata: Codable, Hashable {
     var kind: ReferenceKind = .book
     var doi = ""
     var container = ""
@@ -83,7 +83,7 @@ struct ResearchMetadata: Codable, Hashable {
     var metadataSource = ""
 }
 
-extension ResearchMetadata {
+nonisolated extension ResearchMetadata {
     // Every key is optional so catalogs written before a field existed still load.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -139,7 +139,7 @@ struct PersonName: Hashable, Identifiable {
 
 /// Describes what a collection represents. Membership itself stays on each book
 /// (`ResearchMetadata.projects`), so one file can sit on many shelves.
-enum CollectionKind: String, Codable, CaseIterable, Identifiable {
+nonisolated enum CollectionKind: String, Codable, CaseIterable, Identifiable {
     case project = "Research project", chapter = "Manuscript chapter", course = "Course", topic = "Topic"
     var id: Self { self }
     var symbol: String {
@@ -152,13 +152,13 @@ enum CollectionKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct CollectionInfo: Codable, Hashable {
+nonisolated struct CollectionInfo: Codable, Hashable {
     var kind: CollectionKind = .project
     var summary = ""
 }
 
 /// A passage saved to a collection's notebook, with a link back to its file and page.
-struct NotebookEntry: Identifiable, Codable, Hashable {
+nonisolated struct NotebookEntry: Identifiable, Codable, Hashable {
     var id = UUID()
     /// The file the passage came from, which may be an alternate version of `primaryID`.
     var bookID: UUID
@@ -187,7 +187,7 @@ struct NotebookEntry: Identifiable, Codable, Hashable {
     var signature: String { "\(bookID)|\(page ?? -1)|\(quote)|\(comment)" }
 }
 
-struct ResearchSmartCollection: Identifiable, Codable {
+nonisolated struct ResearchSmartCollection: Identifiable, Codable {
     var id = UUID()
     var name: String
     var query: String

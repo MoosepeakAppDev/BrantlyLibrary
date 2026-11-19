@@ -1,6 +1,6 @@
 import Foundation
 
-enum BookCategory: String, CaseIterable, Identifiable, Codable, Sendable {
+nonisolated enum BookCategory: String, CaseIterable, Identifiable, Codable, Sendable {
     case fiction = "Fiction"
     case nonFiction = "Non-Fiction"
     case academic = "Academic"
@@ -24,7 +24,7 @@ enum BookCategory: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-enum FictionGenre: String, CaseIterable, Identifiable, Codable, Sendable {
+nonisolated enum FictionGenre: String, CaseIterable, Identifiable, Codable, Sendable {
     case literary = "Literary fiction"
     case historical = "Historical fiction"
     case scienceFiction = "Science fiction"
@@ -43,7 +43,7 @@ enum FictionGenre: String, CaseIterable, Identifiable, Codable, Sendable {
     var id: Self { self }
 }
 
-enum BookFlag: String, CaseIterable, Identifiable, Codable {
+nonisolated enum BookFlag: String, CaseIterable, Identifiable, Codable {
     case red = "Red"
     case yellow = "Yellow"
     case green = "Green"
@@ -52,7 +52,7 @@ enum BookFlag: String, CaseIterable, Identifiable, Codable {
     var systemImage: String { "flag.fill" }
 }
 
-struct Book: Identifiable, Hashable, Codable {
+nonisolated struct Book: Identifiable, Hashable, Codable {
     var id = UUID()
     var title: String
     var author: String
@@ -211,6 +211,8 @@ nonisolated struct Uncompared<Value>: Hashable {
     func hash(into hasher: inout Hasher) {}
 }
 
+extension Uncompared: Sendable where Value: Sendable {}
+
 extension Book {
     /// Reference records imported or added by identifier may have no file until one is attached.
     nonisolated var hasFile: Bool { !filePath.isEmpty }
@@ -218,7 +220,7 @@ extension Book {
     nonisolated var kindLabel: String { hasFile ? format.rawValue : "No file" }
 }
 
-enum BookFormat: String, CaseIterable, Identifiable, Codable {
+nonisolated enum BookFormat: String, CaseIterable, Identifiable, Codable {
     case pdf = "PDF"
     case epub = "EPUB"
     case azw = "AZW"
@@ -229,7 +231,7 @@ enum BookFormat: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
 }
 
-struct Library: Identifiable, Codable {
+nonisolated struct Library: Identifiable, Codable {
     var id = UUID()
     var name: String
     var pathString: String
@@ -305,7 +307,7 @@ struct Note: Identifiable, Codable {
     }
 }
 
-struct AlternateDocument: Identifiable, Codable, Hashable {
+nonisolated struct AlternateDocument: Identifiable, Codable, Hashable {
     var id: UUID
     var title: String
     var filename: String

@@ -133,7 +133,10 @@ struct LibraryWorkspaceView: View {
 
     var body: some View {
         Group {
-            if !library.isAvailable {
+            if library.isLoading && !library.isAvailable {
+                ProgressView("Opening library…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !library.isAvailable {
                 // There is always a way forward when the saved library folder is gone.
                 LibraryRecoveryView()
             } else if readers.focusedBookID != nil {

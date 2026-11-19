@@ -1,7 +1,7 @@
 import SwiftUI
 import PDFKit
 
-enum SmartRuleField: String, Codable, CaseIterable, Identifiable {
+nonisolated enum SmartRuleField: String, Codable, CaseIterable, Identifiable {
     case text = "Text contains"
     case kind = "Reference type is"
     case unread = "Is unread"
@@ -19,7 +19,7 @@ enum SmartRuleField: String, Codable, CaseIterable, Identifiable {
     var needsValue: Bool { ![.unread, .annotated, .hasNotes, .missingDOI, .missingYear].contains(self) }
 }
 
-struct SmartRule: Codable, Hashable, Identifiable {
+nonisolated struct SmartRule: Codable, Hashable, Identifiable {
     var id = UUID()
     var field: SmartRuleField = .text
     var value = ""
@@ -27,7 +27,7 @@ struct SmartRule: Codable, Hashable, Identifiable {
     var negated = false
 }
 
-struct SmartRuleSet: Codable, Hashable {
+nonisolated struct SmartRuleSet: Codable, Hashable {
     var rules: [SmartRule] = []
     var matchAll = true
 

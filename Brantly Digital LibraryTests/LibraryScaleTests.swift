@@ -60,6 +60,13 @@ struct LibraryScaleTests {
         #expect(manager.books.count == Self.bookCount + Self.articleCount)
         let prepare = await clock.measure { await manager.finishPreparingSaves() }
 
+        // Opening in the background returns at once; the catalog arrives a moment later.
+        var opening: LibraryManager!
+        let backgroundStart = clock.measure { opening = LibraryManager(directory: root, loadsInBackground: true) }
+        let backgroundTotal = await clock.measure { await opening.waitUntilLoaded() } + backgroundStart
+        #expect(opening.books.count == Self.bookCount + Self.articleCount)
+        print("BACKGROUND blocked=\(backgroundStart) total=\(backgroundTotal)")
+
         let target = try #require(manager.books.first)
         var edited = target
         edited.rating = 4

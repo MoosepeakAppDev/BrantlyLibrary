@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import OSLog
 
-enum LibraryStorageError: LocalizedError {
+nonisolated enum LibraryStorageError: LocalizedError {
     case changed, invalidPath, destinationNotEmpty, unavailable, libraryExists
     var errorDescription: String? {
         switch self {
@@ -59,27 +59,43 @@ final class LibraryManager {
             .appendingPathComponent("BrantlyLibrary/Default Library", isDirectory: true)
     }
 
-    /// False when the library could not be loaded, such as when its folder was deleted.
+    /// False when the library could not be loaded, such as when its folder was deleted, and
+    /// while it is still being read.
     var isAvailable: Bool { library != nil }
+    /// True while a catalog is being read in the background.
+    private(set) var isLoading = false
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
 
-    init(directory: URL? = nil) {
+    /// - Parameter loadsInBackground: Read an existing catalog on a background task rather than
+    ///   before returning; `isLoading` is true until it is loaded. The app opens this way.
+    init(directory: URL? = nil, loadsInBackground: Bool = false) {
         remembersLocation = directory == nil
         self.directory = directory ?? Self.defaultDirectory
+        let failure = "Could not load your library"
         do {
             if directory == nil, let bookmark = UserDefaults.standard.data(forKey: Self.bookmarkKey) {
                 var stale = false
                 let saved = try SecurityScopedBookmark.resolve(bookmark, isStale: &stale)
                 if saved.startAccessingSecurityScopedResource() { scopedURLs.append(saved) }
                 self.directory = saved
-                // Never recreate a shared catalog when its folder is offline or not downloaded.
-                try load(from: saved, createIfMissing: false)
                 if stale { try remember(saved) }
+                // Never recreate a shared catalog when its folder is offline or not downloaded.
+                if loadsInBackground {
+                    loadInBackground(failure: failure)
+                } else {
+                    try load(from: saved, createIfMissing: false)
+                }
             } else {
                 try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
-                try load(from: self.directory, createIfMissing: true)
+                let exists = FileManager.default.fileExists(atPath: self.directory.appendingPathComponent("catalog.json").path)
+                if loadsInBackground && exists {
+                    loadInBackground(failure: failure)
+                } else {
+                    try load(from: self.directory, createIfMissing: true)
+                }
             }
         } catch {
-            errorMessage = "Could not load your library: \(error.localizedDescription)"
+            errorMessage = "\(failure): \(error.localizedDescription)"
         }
         // Edits waiting to be grouped into one save must still be written when the app quits.
         terminationObserver = NotificationCenter.default.addObserver(forName: .appWillTerminate, object: nil, queue: .main) { [weak self] _ in
@@ -114,7 +130,7 @@ final class LibraryManager {
         }
     }
 
-    private func decode(_ data: Data, at root: URL) throws -> Library {
+    nonisolated private static func decode(_ data: Data, at root: URL) throws -> Library {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         var snapshot = try decoder.decode(Library.self, from: data)
@@ -241,7 +257,7 @@ final class LibraryManager {
 
     /// The record as catalog.json stores it: a path relative to the library folder and no cover.
     /// - Parameter base: The library folder's resolved path, ending in "/".
-    private static func portable(_ book: Book, base: String) throws -> Book {
+    nonisolated private static func portable(_ book: Book, base: String) throws -> Book {
         var stored = book
         if book.hasFile {
             let remainder = book.filePath.hasPrefix(base) ? String(book.filePath.dropFirst(base.count)) : ""
@@ -258,26 +274,29 @@ final class LibraryManager {
         return stored
     }
 
-    /// Encodes the loaded records a few hundred at a time, between other work, so the first save
-    /// after opening a large library is as quick as later ones.
+    /// Encodes the loaded records after a library opens, so the first save is as quick as later ones.
     private func prepareEncodedBooks() {
         prepareTask?.cancel()
         let books = books
         let base = directory.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         prepareTask = Task { [weak self] in
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.sortedKeys]
-            for start in stride(from: 0, to: books.count, by: 300) {
-                // Yield rather than sleep: timers in a background app can be delayed for a long time.
-                await Task.yield()
-                guard let self, !Task.isCancelled else { return }
-                for book in books[start..<min(start + 300, books.count)] where self.encodedBooks[book.id] == nil {
+            // Encoded on a background task, so it neither stalls the app nor waits behind it.
+            let encoded = await Task.detached(priority: .utility) { () -> [UUID: (book: Book, json: Data)] in
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                encoder.outputFormatting = [.sortedKeys]
+                var encoded: [UUID: (book: Book, json: Data)] = [:]
+                encoded.reserveCapacity(books.count)
+                for book in books {
                     guard let stored = try? Self.portable(book, base: base),
                           let json = try? encoder.encode(stored) else { continue }
-                    self.encodedBooks[book.id] = (stored, json)
+                    encoded[book.id] = (stored, json)
                 }
-            }
+                return encoded
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            // A save made meanwhile has already stored current JSON for the records it wrote.
+            self.encodedBooks.merge(encoded) { current, _ in current }
         }
     }
 
@@ -351,7 +370,7 @@ final class LibraryManager {
         let data: Data?
         if FileManager.default.fileExists(atPath: catalog.path) {
             data = try CloudFile.coordinatedData(at: catalog)
-            snapshot = try decode(data ?? Data(), at: root)
+            snapshot = try Self.decode(data ?? Data(), at: root)
         } else if createIfMissing {
             if remembersLocation, let legacy = UserDefaults.standard.data(forKey: "libraries") {
                 let decoder = JSONDecoder()
@@ -366,6 +385,11 @@ final class LibraryManager {
             data = encoded.data
             try writeNewCatalog(encoded.data, to: catalog)
         } else { throw LibraryStorageError.unavailable }
+        apply(snapshot, data: data, from: root)
+    }
+
+    /// Makes a read catalog the one in use.
+    private func apply(_ snapshot: Library, data: Data?, from root: URL) {
         directory = root
         library = snapshot
         libraryID = snapshot.id
@@ -376,6 +400,58 @@ final class LibraryManager {
         errorMessage = nil
         AppLog.storage.debug("Loaded catalog: \(snapshot.books.count) records")
         prepareEncodedBooks()
+    }
+
+    /// Reads and decodes a catalog away from the main thread; decoding a large one takes a
+    /// noticeable fraction of a second.
+    nonisolated private static func readCatalog(at root: URL) async throws -> (data: Data, library: Library) {
+        try await Task.detached(priority: .userInitiated) {
+            let data = try CloudFile.coordinatedData(at: root.appendingPathComponent("catalog.json"))
+            return (data, try decode(data, at: root))
+        }.value
+    }
+
+    /// Reads the current library's catalog in the background and loads it, unless the library
+    /// changed while it was being read.
+    /// - Parameter failure: Introduces the error message if the catalog cannot be read.
+    private func loadInBackground(failure: String) {
+        guard loadTask == nil else { return }
+        flushPendingSave()
+        isLoading = true
+        let root = directory
+        let catalogBefore = loadedCatalog
+        loadTask = Task {
+            defer {
+                isLoading = false
+                loadTask = nil
+            }
+            do {
+                let (data, snapshot) = try await Self.readCatalog(at: root)
+                // Another library was opened meanwhile.
+                guard directory == root else { return }
+                if hasUnsavedEdits || loadedCatalog != catalogBefore {
+                    // Edits were made while reading. Saving merges them with what is on disk,
+                    // which brings in the other device's changes as well.
+                    flushPendingSave()
+                    return
+                }
+                apply(snapshot, data: data, from: root)
+            } catch {
+                errorMessage = "\(failure): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Reloads the catalog from disk without stalling the app, such as after another device
+    /// changed it.
+    func reloadInBackground() async {
+        loadInBackground(failure: "Could not reload the library")
+        await waitUntilLoaded()
+    }
+
+    /// Returns once a catalog being read in the background has been loaded.
+    func waitUntilLoaded() async {
+        await loadTask?.value
     }
 
     /// True when `data` differs from the catalog this session last loaded or saved, meaning
@@ -405,7 +481,7 @@ final class LibraryManager {
         let accessed = root.startAccessingSecurityScopedResource()
         do {
             // Validate before changing either the current library or its saved bookmark.
-            _ = try decode(CloudFile.coordinatedData(at: root.appendingPathComponent("catalog.json")), at: root)
+            _ = try Self.decode(CloudFile.coordinatedData(at: root.appendingPathComponent("catalog.json")), at: root)
             try remember(root)
             try load(from: root, createIfMissing: false)
             if accessed { scopedURLs.append(root) }
@@ -524,8 +600,8 @@ final class LibraryManager {
             do {
                 let currentData = try Data(contentsOf: url)
                 if let loadedCatalog, currentData != loadedCatalog {
-                    let base = try decode(loadedCatalog, at: directory)
-                    let remote = try decode(currentData, at: directory)
+                    let base = try Self.decode(loadedCatalog, at: directory)
+                    let remote = try Self.decode(currentData, at: directory)
                     savedSnapshot = Self.mergedCatalog(base: base, local: snapshot, remote: remote)
                     let conflicts = savedSnapshot.books.count { $0.conflictOf != nil } - snapshot.books.count { $0.conflictOf != nil }
                     AppLog.storage.notice("Merged catalog changes from another device; \(max(conflicts, 0)) new conflict copies")

@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct BrantlyDigitalLibraryApp: App {
-    @State private var libraryManager = LibraryManager()
+    @State private var libraryManager = LibraryManager(loadsInBackground: true)
     @State private var readers = ReaderWorkspace()
     @State private var fileImporter = FileImporter()
     @State private var watchedFolder = WatchedFolderManager()

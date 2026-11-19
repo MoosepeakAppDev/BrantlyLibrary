@@ -3,7 +3,7 @@ import Observation
 import OSLog
 
 /// What the file provider reports about a library folder's files.
-struct CloudSnapshot: Sendable, Equatable {
+nonisolated struct CloudSnapshot: Sendable, Equatable {
     /// Whether the folder is managed by iCloud Drive, so its sync state can be read.
     var isCloud = false
     var uploading = 0
@@ -116,6 +116,8 @@ final class LibrarySyncMonitor {
     ///   - canReload: False while something is changing the library, such as an import.
     ///   - force: Automatic syncs pass false and are skipped if one just ran.
     func sync(library: LibraryManager, canReload: Bool = true, force: Bool = true) async {
+        // The sync that runs when the app opens may start before the catalog has been read.
+        await library.waitUntilLoaded()
         guard library.isAvailable, !running else { return }
         if !force, let lastSynced, Date().timeIntervalSince(lastSynced) < 20 { return }
         running = true
@@ -166,7 +168,7 @@ final class LibrarySyncMonitor {
         guard canReload,
               let data = try? await Task.detached(operation: { try CloudFile.coordinatedData(at: catalog) }).value,
               library.catalogDiffers(from: data) else { return }
-        library.reload()
+        await library.reloadInBackground()
         notice = "Loaded changes made on another device."
     }
 

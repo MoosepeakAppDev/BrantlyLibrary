@@ -138,10 +138,12 @@ struct LibraryStorageView: View {
             Button("Reload catalog from disk") {
                 readers.closeAll()
                 readers.browser.selectedID = nil
-                library.reload()
-                message = library.errorMessage ?? "Catalog reloaded."
+                Task {
+                    await library.reloadInBackground()
+                    message = library.errorMessage ?? "Catalog reloaded."
+                }
             }
-            .disabled(!library.isAvailable)
+            .disabled(!library.isAvailable || library.isLoading)
             Text("Multiple Macs can contribute changes. The app coordinates writes and merges independent edits by record. If two Macs edit the same record before syncing, both versions are retained and the additional one is marked as a conflict. Catalog snapshots are kept in History.")
                 .font(.callout).foregroundStyle(.secondary)
             Divider()

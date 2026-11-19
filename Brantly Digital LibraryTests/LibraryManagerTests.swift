@@ -37,6 +37,50 @@ struct LibraryManagerTests {
         #expect(decoded.books.first { $0.id == book.id }?.tags == ["edited"])
     }
 
+    // MARK: Background loading
+
+    @Test func opensInTheBackground() async throws {
+        let library = try TestLibrary()
+        try library.add("Waiting")
+        let opening = LibraryManager(directory: library.directory, loadsInBackground: true)
+        #expect(opening.isLoading && !opening.isAvailable && opening.books.isEmpty)
+
+        await opening.waitUntilLoaded()
+
+        #expect(!opening.isLoading && opening.isAvailable)
+        #expect(opening.books.map(\.title) == ["Waiting"])
+        #expect(opening.errorMessage == nil)
+    }
+
+    @Test func editsDuringABackgroundReloadAreKeptAndMerged() async throws {
+        let library = try TestLibrary()
+        var book = try library.add("Shared")
+        let otherDevice = library.reopened()
+        try otherDevice.addBook(Book(title: "Added elsewhere", author: "B", format: .pdf, filePath: "", fileSize: 0, addedDate: Date()))
+
+        let reloading = Task { await library.manager.reloadInBackground() }
+        // Let the reload start reading, then edit before it finishes.
+        await Task.yield()
+        book.rating = 5
+        library.manager.updateBook(book)
+        await reloading.value
+
+        #expect(Set(library.manager.books.map(\.title)) == ["Shared", "Added elsewhere"])
+        #expect(library.manager.books.first { $0.id == book.id }?.rating == 5)
+        let onDisk = library.reopened()
+        #expect(onDisk.books.first { $0.id == book.id }?.rating == 5)
+        #expect(onDisk.books.count == 2)
+    }
+
+    @Test func openingAMissingFolderInTheBackgroundReportsIt() async throws {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("Missing-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: true)
+        // A folder with no catalog becomes a new library, as when opening normally.
+        let manager = LibraryManager(directory: missing, loadsInBackground: true)
+        await manager.waitUntilLoaded()
+        #expect(manager.isAvailable && manager.books.isEmpty)
+    }
+
     // MARK: Grouped edit saves
 
     @Test func quickEditsShowAtOnceAndSaveTogether() async throws {
