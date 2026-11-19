@@ -78,6 +78,12 @@ struct LibraryScaleTests {
         let firstShelf = clock.measure { _ = cache.books(books, filter: shelf, modified: [:]) }
         let redrawnShelf = clock.measure { _ = cache.books(books, filter: shelf, modified: [:]) }
         print("SHELF first=\(firstShelf) redrawn=\(redrawnShelf)")
+        // Typing a word letter by letter, then deleting back to a shorter query.
+        var keystrokes: [Duration] = []
+        for query in ["h", "he", "hea", "heal", "healt", "health", "heal"] {
+            keystrokes.append(clock.measure { _ = cache.books(books, filter: BookFilter(query: query, sort: .name, ascending: true), modified: [:]) })
+        }
+        print("TYPING \(keystrokes.map { "\($0)" }.joined(separator: " "))")
         let sortByTitle = clock.measure { _ = BookSorter.sorted(books, by: .name, ascending: true) }
         let sortByDate = clock.measure { _ = BookSorter.sorted(books, by: .dateAdded, ascending: false) }
 

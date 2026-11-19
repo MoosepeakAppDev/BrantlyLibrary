@@ -157,7 +157,8 @@ struct BookFilter: Equatable {
     var sort = BookSortKey.dateAdded
     var ascending = false
 
-    func matches(_ book: Book) -> Bool {
+    /// Every condition except the search text.
+    func matchesFilters(_ book: Book) -> Bool {
         (category == nil || book.category == category) &&
         (format == nil || (book.hasFile && book.format == format)) &&
         (referenceKind == nil || book.research.kind == referenceKind) &&
@@ -167,13 +168,72 @@ struct BookFilter: Equatable {
         (tag.isEmpty || book.tags.contains(tag)) &&
         (genre == nil || book.genre == genre) &&
         (!recentlyReadOnly || book.lastOpenDate != nil) &&
-        (projectName.map { book.research.projects[$0] != nil } ?? true) &&
-        (query.isEmpty || ([book.title, book.author, book.series ?? "", book.genre?.rawValue ?? "", book.research.container] + book.tags)
-            .contains { $0.localizedStandardContains(query) })
+        (projectName.map { book.research.projects[$0] != nil } ?? true)
     }
 
-    func apply(to books: [Book], modified: [UUID: Date] = [:]) -> [Book] {
-        BookSorter.sorted(books.filter(matches), by: sort, ascending: ascending, modified: modified)
+    func matches(_ book: Book) -> Bool {
+        matchesFilters(book) && (query.isEmpty || BookSearchText.text(for: book).contains(BookSearchText.fold(query)))
+    }
+
+    /// - Parameter search: Search text already prepared for these books, if any.
+    func apply(to books: [Book], modified: [UUID: Date] = [:], search: BookSearchIndex? = nil) -> [Book] {
+        let needle = BookSearchText.fold(query)
+        let matching = books.filter { book in
+            matchesFilters(book) && (needle.isEmpty || (search?.text(for: book) ?? BookSearchText.text(for: book)).contains(needle))
+        }
+        return BookSorter.sorted(matching, by: sort, ascending: ascending, modified: modified)
+    }
+
+    /// The same filter without its search text.
+    var withoutQuery: BookFilter {
+        var copy = self
+        copy.query = ""
+        return copy
+    }
+}
+
+/// The text the shelf search looks in, folded so a plain substring test matches regardless of
+/// case, accents, or character width, as `localizedStandardContains` does.
+enum BookSearchText {
+    static func fields(_ book: Book) -> [String] {
+        [book.title, book.author, book.series ?? "", book.genre?.rawValue ?? "", book.research.container] + book.tags
+    }
+
+    static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+    }
+
+    /// Fields are joined with a separator no one types, so a match cannot span two fields.
+    static func text(for book: Book) -> String {
+        fold(fields(book).joined(separator: "\u{1F}"))
+    }
+}
+
+/// Each record's folded search text, rebuilt only for records whose searchable fields changed.
+/// Folding every record's text on each keystroke was most of the cost of searching.
+final class BookSearchIndex {
+    private var entries: [UUID: (fields: [String], text: String)] = [:]
+    /// Kept so its storage cannot be reused by a different array while it is compared against.
+    private var indexed: [Book] = []
+
+    func prepare(_ books: [Book]) {
+        guard BookListCache.storage(books) != BookListCache.storage(indexed) else { return }
+        var updated: [UUID: (fields: [String], text: String)] = [:]
+        updated.reserveCapacity(books.count)
+        for book in books {
+            let fields = BookSearchText.fields(book)
+            if let entry = entries[book.id], entry.fields == fields {
+                updated[book.id] = entry
+            } else {
+                updated[book.id] = (fields, BookSearchText.fold(fields.joined(separator: "\u{1F}")))
+            }
+        }
+        entries = updated
+        indexed = books
+    }
+
+    func text(for book: Book) -> String {
+        entries[book.id]?.text ?? BookSearchText.text(for: book)
     }
 }
 
@@ -186,19 +246,31 @@ final class BookListCache {
     private var filter: BookFilter?
     private var modified: [UUID: Date] = [:]
     private var result: [Book] = []
+    private let search = BookSearchIndex()
 
     func books(_ books: [Book], filter: BookFilter, modified: [UUID: Date]) -> [Book] {
         // The library replaces its array on every change, so the same storage means the same
         // records. Comparing records instead would miss changes `Book` equality ignores.
-        if filter == self.filter, modified == self.modified, Self.storage(books) == Self.storage(self.books) { return result }
-        result = filter.apply(to: books, modified: modified)
+        let sameRecords = modified == self.modified && Self.storage(books) == Self.storage(self.books)
+        if sameRecords, filter == self.filter { return result }
+        if !filter.query.isEmpty { search.prepare(books) }
+
+        let needle = BookSearchText.fold(filter.query)
+        let previousNeedle = BookSearchText.fold(self.filter?.query ?? "")
+        if sameRecords, let previous = self.filter, previous.withoutQuery == filter.withoutQuery,
+           !previousNeedle.isEmpty, needle.contains(previousNeedle) {
+            // Typing more narrows the last results, which are already filtered and sorted.
+            result = result.filter { search.text(for: $0).contains(needle) }
+        } else {
+            result = filter.apply(to: books, modified: modified, search: filter.query.isEmpty ? nil : search)
+        }
         self.books = books
         self.filter = filter
         self.modified = modified
         return result
     }
 
-    private static func storage(_ books: [Book]) -> UnsafeRawPointer? {
+    static func storage(_ books: [Book]) -> UnsafeRawPointer? {
         books.withUnsafeBufferPointer { $0.baseAddress.map(UnsafeRawPointer.init) }
     }
 }

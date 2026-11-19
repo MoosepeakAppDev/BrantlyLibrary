@@ -77,4 +77,32 @@ struct BookSortingTests {
         #expect(cache.books(books, filter: byName, modified: [:]).map(\.title) == ["Alpha", "Gamma"])
         #expect(cache.books(books, filter: BookFilter(query: "gam"), modified: [:]).map(\.title) == ["Gamma"])
     }
+
+    @Test func searchIgnoresCaseAndAccentsLikeTheSystemSearch() {
+        let books = [book("Über Gödel", author: "Müller, Jürgen"), book("Café society") { $0.tags = ["Économie"] }]
+        for query in ["muller", "MÜLLER", "godel", "cafe", "economie"] {
+            let expected = books.filter { book in BookSearchText.fields(book).contains { $0.localizedStandardContains(query) } }.map(\.id)
+            #expect(BookFilter(query: query).apply(to: books).map(\.id) == expected, "\(query)")
+            #expect(!expected.isEmpty)
+        }
+        // A match must lie within one field, not across the title and author.
+        #expect(BookFilter(query: "gödelmüller").apply(to: books).isEmpty)
+    }
+
+    @Test func typingNarrowsAndDeletingWidensTheShelf() {
+        let cache = BookListCache()
+        var books = [book("History of Rome"), book("Histology"), book("Physics"), book("Prehistory")]
+        func search(_ query: String) -> [String] {
+            cache.books(books, filter: BookFilter(query: query, sort: .name, ascending: true), modified: [:]).map(\.title)
+        }
+        #expect(search("his") == ["Histology", "History of Rome", "Prehistory"])
+        #expect(search("hist") == ["Histology", "History of Rome", "Prehistory"])
+        #expect(search("histor") == ["History of Rome", "Prehistory"])
+        #expect(search("hi") == ["Histology", "History of Rome", "Prehistory"])
+        #expect(search("y") == ["Histology", "History of Rome", "Physics", "Prehistory"])
+
+        // An edited record is searched with its new title.
+        books[2].title = "Physical history"
+        #expect(search("histor") == ["History of Rome", "Physical history", "Prehistory"])
+    }
 }
