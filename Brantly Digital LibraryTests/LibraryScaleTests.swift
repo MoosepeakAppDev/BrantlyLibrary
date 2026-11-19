@@ -73,6 +73,11 @@ struct LibraryScaleTests {
                     .contains { $0.localizedStandardContains("ukraine") }
             }
         }
+        let cache = BookListCache()
+        let shelf = BookFilter(query: "ukraine", sort: .name, ascending: true)
+        let firstShelf = clock.measure { _ = cache.books(books, filter: shelf, modified: [:]) }
+        let redrawnShelf = clock.measure { _ = cache.books(books, filter: shelf, modified: [:]) }
+        print("SHELF first=\(firstShelf) redrawn=\(redrawnShelf)")
         let sortByTitle = clock.measure { _ = BookSorter.sorted(books, by: .name, ascending: true) }
         let sortByDate = clock.measure { _ = BookSorter.sorted(books, by: .dateAdded, ascending: false) }
 

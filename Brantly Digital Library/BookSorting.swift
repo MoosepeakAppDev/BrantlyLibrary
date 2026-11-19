@@ -140,3 +140,65 @@ struct BookColumnComparator: SortComparator, Hashable {
         return sorted.first?.id == lhs.id ? .orderedAscending : .orderedDescending
     }
 }
+
+/// What the bookshelf shows: the sidebar choice, filters, search text, and sort order.
+struct BookFilter: Equatable {
+    var category: BookCategory?
+    var format: BookFormat?
+    var referenceKind: ReferenceKind?
+    var flag: BookFlag?
+    var flaggedOnly = false
+    var conflictsOnly = false
+    var tag = ""
+    var genre: FictionGenre?
+    var recentlyReadOnly = false
+    var projectName: String?
+    var query = ""
+    var sort = BookSortKey.dateAdded
+    var ascending = false
+
+    func matches(_ book: Book) -> Bool {
+        (category == nil || book.category == category) &&
+        (format == nil || (book.hasFile && book.format == format)) &&
+        (referenceKind == nil || book.research.kind == referenceKind) &&
+        (flag == nil || book.flag == flag) &&
+        (!flaggedOnly || book.flag != nil) &&
+        (!conflictsOnly || book.conflictOf != nil) &&
+        (tag.isEmpty || book.tags.contains(tag)) &&
+        (genre == nil || book.genre == genre) &&
+        (!recentlyReadOnly || book.lastOpenDate != nil) &&
+        (projectName.map { book.research.projects[$0] != nil } ?? true) &&
+        (query.isEmpty || ([book.title, book.author, book.series ?? "", book.genre?.rawValue ?? "", book.research.container] + book.tags)
+            .contains { $0.localizedStandardContains(query) })
+    }
+
+    func apply(to books: [Book], modified: [UUID: Date] = [:]) -> [Book] {
+        BookSorter.sorted(books.filter(matches), by: sort, ascending: ascending, modified: modified)
+    }
+}
+
+/// Remembers the last filtered and sorted shelf. A large library takes tens of milliseconds to
+/// filter and sort, and the shelf view is redrawn for changes that do not affect it, such as
+/// selecting a book.
+final class BookListCache {
+    /// Kept so its storage cannot be reused by a different array while it is compared against.
+    private var books: [Book] = []
+    private var filter: BookFilter?
+    private var modified: [UUID: Date] = [:]
+    private var result: [Book] = []
+
+    func books(_ books: [Book], filter: BookFilter, modified: [UUID: Date]) -> [Book] {
+        // The library replaces its array on every change, so the same storage means the same
+        // records. Comparing records instead would miss changes `Book` equality ignores.
+        if filter == self.filter, modified == self.modified, Self.storage(books) == Self.storage(self.books) { return result }
+        result = filter.apply(to: books, modified: modified)
+        self.books = books
+        self.filter = filter
+        self.modified = modified
+        return result
+    }
+
+    private static func storage(_ books: [Book]) -> UnsafeRawPointer? {
+        books.withUnsafeBufferPointer { $0.baseAddress.map(UnsafeRawPointer.init) }
+    }
+}

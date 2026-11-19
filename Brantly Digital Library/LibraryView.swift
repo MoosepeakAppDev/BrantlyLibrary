@@ -29,22 +29,17 @@ struct LibraryView: View {
     /// File modification dates for the Date Modified sort and column.
     @State private var modifiedDates: [UUID: Date] = [:]
 
+    /// The last shelf contents, reused while the books and filter are unchanged.
+    @State private var shelfCache = BookListCache()
+
     private var filteredBooks: [Book] {
-        let matches = library.books.filter { book in
-            (browser.category == nil || book.category == browser.category) &&
-            (browser.format == nil || (book.hasFile && book.format == browser.format)) &&
-            (browser.referenceKind == nil || book.research.kind == browser.referenceKind) &&
-            (browser.flag == nil || book.flag == browser.flag) &&
-            (sidebarSelection != .flagged || book.flag != nil) &&
-            (sidebarSelection != .conflicts || book.conflictOf != nil) &&
-            (browser.tag.isEmpty || book.tags.contains(browser.tag)) &&
-            (sidebarSelection.genre == nil || book.genre == sidebarSelection.genre) &&
-            (sidebarSelection != .recentlyRead || book.lastOpenDate != nil) &&
-            (sidebarSelection.projectName == nil || book.research.projects[sidebarSelection.projectName ?? ""] != nil) &&
-            (browser.query.isEmpty || ([book.title, book.author, book.series ?? "", book.genre?.rawValue ?? "", book.research.container] + book.tags)
-                .contains { $0.localizedStandardContains(browser.query) })
-        }
-        return BookSorter.sorted(matches, by: browser.sort, ascending: browser.ascending, modified: modifiedDates)
+        let filter = BookFilter(
+            category: browser.category, format: browser.format, referenceKind: browser.referenceKind,
+            flag: browser.flag, flaggedOnly: sidebarSelection == .flagged, conflictsOnly: sidebarSelection == .conflicts,
+            tag: browser.tag, genre: sidebarSelection.genre, recentlyReadOnly: sidebarSelection == .recentlyRead,
+            projectName: sidebarSelection.projectName, query: browser.query, sort: browser.sort, ascending: browser.ascending
+        )
+        return shelfCache.books(library.books, filter: filter, modified: modifiedDates)
     }
 
     private func attach(_ url: URL, to id: UUID) {

@@ -53,4 +53,28 @@ struct BookSortingTests {
         #expect(BookColumnComparator(.name, order: .forward).compare(a, b) == .orderedAscending)
         #expect(BookColumnComparator(.name, order: .reverse).compare(a, b) == .orderedDescending)
     }
+
+    @Test func filterCombinesSidebarFiltersAndSearch() {
+        let flagged = book("Flagged history") { $0.flag = .red; $0.research.projects["Thesis"] = .inbox }
+        let plain = book("Plain history")
+        let other = book("Chemistry") { $0.flag = .red }
+        let books = [flagged, plain, other]
+
+        #expect(BookFilter(flaggedOnly: true, sort: .name, ascending: true).apply(to: books).map(\.title) == ["Chemistry", "Flagged history"])
+        #expect(BookFilter(query: "history", sort: .name, ascending: true).apply(to: books).map(\.title) == ["Flagged history", "Plain history"])
+        #expect(BookFilter(projectName: "Thesis").apply(to: books).map(\.id) == [flagged.id])
+    }
+
+    @Test func shelfIsReusedUntilBooksOrFilterChange() {
+        let cache = BookListCache()
+        var books = [book("Beta"), book("Alpha")]
+        let byName = BookFilter(sort: .name, ascending: true)
+        let first = cache.books(books, filter: byName, modified: [:])
+        #expect(first.map(\.title) == ["Alpha", "Beta"])
+
+        // A changed record arrives as a new array and is picked up.
+        books[0].title = "Gamma"
+        #expect(cache.books(books, filter: byName, modified: [:]).map(\.title) == ["Alpha", "Gamma"])
+        #expect(cache.books(books, filter: BookFilter(query: "gam"), modified: [:]).map(\.title) == ["Gamma"])
+    }
 }
