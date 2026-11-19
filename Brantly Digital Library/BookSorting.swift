@@ -274,3 +274,29 @@ final class BookListCache {
         books.withUnsafeBufferPointer { $0.baseAddress.map(UnsafeRawPointer.init) }
     }
 }
+
+/// Compares record arrays by identity: the library replaces its array on every change, so the
+/// same storage means the same records. Use it in the inputs of a cached result.
+struct BookArrayIdentity: Equatable {
+    /// Kept so its storage cannot be reused by a different array while it is compared against.
+    let books: [Book]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        BookListCache.storage(lhs.books) == BookListCache.storage(rhs.books)
+    }
+}
+
+/// Keeps a computed value until its inputs change, for results that are expensive to compute
+/// and read many times while a view draws.
+final class ViewMemo<Key: Equatable, Value> {
+    private var key: Key?
+    private var value: Value?
+
+    func value(for key: Key, compute: () -> Value) -> Value {
+        if let value, key == self.key { return value }
+        let computed = compute()
+        self.key = key
+        value = computed
+        return computed
+    }
+}

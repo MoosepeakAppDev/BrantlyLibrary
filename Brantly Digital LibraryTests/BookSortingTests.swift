@@ -105,4 +105,20 @@ struct BookSortingTests {
         books[2].title = "Physical history"
         #expect(search("histor") == ["History of Rome", "Physical history", "Prehistory"])
     }
+
+    @Test func memoRecomputesOnlyWhenRecordsOrInputsChange() {
+        struct Inputs: Equatable { var books: BookArrayIdentity; var query: String }
+        let memo = ViewMemo<Inputs, Int>()
+        var books = [book("One")]
+        var computed = 0
+        func count(_ query: String) -> Int {
+            memo.value(for: Inputs(books: BookArrayIdentity(books: books), query: query)) { computed += 1; return books.count }
+        }
+        _ = count("a"); _ = count("a")
+        #expect(computed == 1)
+        _ = count("b")
+        #expect(computed == 2)
+        books.append(book("Two"))
+        #expect(count("b") == 2 && computed == 3)
+    }
 }

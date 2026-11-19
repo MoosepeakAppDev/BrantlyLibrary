@@ -32,14 +32,32 @@ struct ResearchWorkspaceView: View {
     /// Sources with PDF annotations; nil until checked, and only checked when a rule needs it.
     @State private var annotated: Set<UUID>?
 
+    /// Everything `sources` depends on.
+    private struct SourcesInputs: Equatable {
+        var books: BookArrayIdentity
+        var project: String
+        var query: String
+        var smart: String
+        var rules: SmartRuleSet
+        var sort: String
+        var annotated: Set<UUID>?
+    }
+    /// The body reads `sources` many times; filtering and sorting a large library each time
+    /// stalled the window for seconds.
+    @State private var sourcesMemo = ViewMemo<SourcesInputs, [Book]>()
+
     private var projects: [String] { library.projectNames }
     private var sources: [Book] {
-        filtered(project: project, query: query, smart: smart, rules: ruleSet).sorted {
-            switch sort {
-            case "Author": return $0.author.localizedStandardCompare($1.author) == .orderedAscending
-            case "Year": return ($0.publicationDateText ?? "") > ($1.publicationDateText ?? "")
-            case "Rating": return ($0.rating ?? 0) > ($1.rating ?? 0)
-            default: return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        let inputs = SourcesInputs(books: BookArrayIdentity(books: library.books), project: project, query: query,
+                                   smart: smart, rules: ruleSet, sort: sort, annotated: annotated)
+        return sourcesMemo.value(for: inputs) {
+            filtered(project: project, query: query, smart: smart, rules: ruleSet).sorted {
+                switch sort {
+                case "Author": return $0.author.localizedStandardCompare($1.author) == .orderedAscending
+                case "Year": return ($0.publicationDateText ?? "") > ($1.publicationDateText ?? "")
+                case "Rating": return ($0.rating ?? 0) > ($1.rating ?? 0)
+                default: return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                }
             }
         }
     }
