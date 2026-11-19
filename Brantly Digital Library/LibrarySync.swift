@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 /// What the file provider reports about a library folder's files.
 struct CloudSnapshot: Sendable, Equatable {
@@ -61,11 +62,17 @@ final class LibrarySyncMonitor {
         case problem(String)
     }
 
-    private(set) var state = State.idle
+    private(set) var state = State.idle {
+        didSet {
+            if case .problem(let message) = state, state != oldValue { AppLog.sync.error("\(message, privacy: .public)") }
+        }
+    }
     private(set) var snapshot = CloudSnapshot()
     private(set) var lastSynced: Date?
     /// A short note about what the last sync did, such as loading another device's changes.
-    private(set) var notice: String?
+    private(set) var notice: String? {
+        didSet { if let notice { AppLog.sync.info("\(notice, privacy: .public)") } }
+    }
     @ObservationIgnored private var running = false
 
     var isSyncing: Bool {

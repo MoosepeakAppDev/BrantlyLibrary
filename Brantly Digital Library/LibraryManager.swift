@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 enum LibraryStorageError: LocalizedError {
     case changed, invalidPath, destinationNotEmpty, unavailable, libraryExists
@@ -19,7 +20,12 @@ final class LibraryManager {
     private(set) var books: [Book] = []
     private(set) var directory: URL
     private(set) var libraryID: UUID?
-    var errorMessage: String?
+    /// The latest problem to show. Every message is also logged, since it may be dismissed.
+    var errorMessage: String? {
+        didSet {
+            if let errorMessage, errorMessage != oldValue { AppLog.storage.error("\(errorMessage, privacy: .public)") }
+        }
+    }
     private var library: Library?
     private var loadedCatalog: Data?
     private var scopedURLs: [URL] = []
@@ -368,6 +374,7 @@ final class LibraryManager {
         lastHistorySnapshot = nil
         books = snapshot.books
         errorMessage = nil
+        AppLog.storage.debug("Loaded catalog: \(snapshot.books.count) records")
         prepareEncodedBooks()
     }
 
@@ -520,6 +527,8 @@ final class LibraryManager {
                     let base = try decode(loadedCatalog, at: directory)
                     let remote = try decode(currentData, at: directory)
                     savedSnapshot = Self.mergedCatalog(base: base, local: snapshot, remote: remote)
+                    let conflicts = savedSnapshot.books.count { $0.conflictOf != nil } - snapshot.books.count { $0.conflictOf != nil }
+                    AppLog.storage.notice("Merged catalog changes from another device; \(max(conflicts, 0)) new conflict copies")
                 }
                 let encoded = try encode(savedSnapshot, at: directory)
                 savedData = encoded.data
@@ -540,6 +549,7 @@ final class LibraryManager {
         }
         if let coordinationError { throw coordinationError }
         if let writeError { throw writeError }
+        AppLog.storage.debug("Saved catalog: \(savedSnapshot.books.count) records, \(savedData.count) bytes, \(Date().timeIntervalSince(now) * 1000, format: .fixed(precision: 0)) ms")
         loadedSnapshotArchived = true
         if historyDue { lastHistorySnapshot = now }
         if wroteHistory { Self.pruneHistory(in: history) }
