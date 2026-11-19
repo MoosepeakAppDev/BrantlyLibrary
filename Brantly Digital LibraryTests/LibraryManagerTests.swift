@@ -172,6 +172,7 @@ struct LibraryManagerTests {
 
     @Test func historyIsCapped() throws {
         let library = try TestLibrary()
+        library.manager.historySnapshotInterval = 0
         var book = try library.add("Edited often")
         for rating in 0..<(LibraryManager.historyRecentCount + 20) {
             book.rating = rating % 6
@@ -179,6 +180,26 @@ struct LibraryManagerTests {
         }
         #expect(library.manager.errorMessage == nil)
         #expect(library.historyCount() == LibraryManager.historyRecentCount)
+    }
+
+    /// Each History copy is the whole catalog, so quick successive saves share one copy.
+    @Test func quickSavesShareOneHistorySnapshot() throws {
+        let library = try TestLibrary()
+        var book = try library.add("Edited often")
+        let afterAdding = library.historyCount()
+        for rating in 1...5 {
+            book.rating = rating
+            library.manager.updateBook(book)
+        }
+        #expect(library.manager.errorMessage == nil)
+        #expect(library.historyCount() == afterAdding)
+
+        // A new session still keeps the catalog as it found it before its first save.
+        let reopened = library.reopened()
+        var again = try #require(reopened.books.first)
+        again.rating = 1
+        reopened.updateBook(again)
+        #expect(library.historyCount() == afterAdding + 2)
     }
 
     @Test func oldHistoryKeepsOneSnapshotPerDay() throws {

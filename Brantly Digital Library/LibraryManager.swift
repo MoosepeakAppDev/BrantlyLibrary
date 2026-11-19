@@ -30,6 +30,10 @@ final class LibraryManager {
     /// Each record's JSON as last written, so a save re-encodes only the records that changed.
     @ObservationIgnored private var encodedBooks: [UUID: (book: Book, json: Data)] = [:]
     @ObservationIgnored private var prepareTask: Task<Void, Never>?
+    /// When this session last copied a saved catalog to History.
+    @ObservationIgnored private var lastHistorySnapshot: Date?
+    /// The shortest time, in seconds, between History copies of saved catalogs.
+    @ObservationIgnored var historySnapshotInterval: TimeInterval = 300
     private let remembersLocation: Bool
     private static let bookmarkKey = "libraryFolderBookmark"
 
@@ -293,6 +297,7 @@ final class LibraryManager {
         libraryID = snapshot.id
         loadedCatalog = data
         loadedSnapshotArchived = false
+        lastHistorySnapshot = nil
         books = snapshot.books
         errorMessage = nil
         prepareEncodedBooks()
@@ -414,6 +419,12 @@ final class LibraryManager {
         var writeError: Error?
         var savedSnapshot = snapshot
         var savedData = Data()
+        var wroteHistory = false
+        let now = Date()
+        // The catalog itself always holds the newest state, and the state it replaces at the start
+        // of a session or from another Mac is always kept. Other snapshots are spaced out, since
+        // each is a full copy of the catalog that has to sync.
+        let historyDue = lastHistorySnapshot.map { now.timeIntervalSince($0) >= historySnapshotInterval } ?? true
         NSFileCoordinator().coordinate(writingItemAt: catalog, options: .forReplacing, error: &coordinationError) { url in
             do {
                 let currentData = try Data(contentsOf: url)
@@ -425,21 +436,25 @@ final class LibraryManager {
                 let encoded = try encode(savedSnapshot, at: directory)
                 savedData = encoded.data
                 try writeCovers(encoded.covers)
-                try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
-                if let loadedCatalog, !loadedSnapshotArchived {
-                    try loadedCatalog.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
+                var snapshots: [Data] = []
+                if let loadedCatalog, !loadedSnapshotArchived { snapshots.append(loadedCatalog) }
+                if currentData != loadedCatalog { snapshots.append(currentData) }
+                if historyDue { snapshots.append(savedData) }
+                if !snapshots.isEmpty {
+                    try FileManager.default.createDirectory(at: history, withIntermediateDirectories: true)
+                    for data in snapshots {
+                        try data.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
+                    }
+                    wroteHistory = true
                 }
-                if currentData != loadedCatalog {
-                    try currentData.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
-                }
-                try savedData.write(to: history.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
                 try savedData.write(to: url, options: .atomic)
             } catch { writeError = error }
         }
         if let coordinationError { throw coordinationError }
         if let writeError { throw writeError }
         loadedSnapshotArchived = true
-        Self.pruneHistory(in: history)
+        if historyDue { lastHistorySnapshot = now }
+        if wroteHistory { Self.pruneHistory(in: history) }
         loadedCatalog = savedData
         library = savedSnapshot
         books = savedSnapshot.books
