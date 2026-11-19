@@ -968,7 +968,7 @@ final class MarkupPDFView: PDFView {
             selectionDragged = false
             guard shouldApply else { return }
             // Run after PDFKit handles mouse-up and finalizes the selection.
-            DispatchQueue.main.async { [weak self] in
+            Task { @MainActor [weak self] in
                 self?.readerSession?.finishMarkupSelection()
             }
         default: break

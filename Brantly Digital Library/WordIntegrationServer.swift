@@ -23,6 +23,8 @@ final class WordIntegrationServer {
     @ObservationIgnored private var listeners: [NWListener] = []
     @ObservationIgnored private weak var library: LibraryManager?
     @ObservationIgnored private let engine = CitationEngine.shared
+    /// NWListener and NWConnection deliver events only on a dispatch queue; their async
+    /// replacements need a newer macOS than the app supports.
     @ObservationIgnored private let queue = DispatchQueue(label: "dev.brantly.word-integration")
 
     func start(library: LibraryManager) {
