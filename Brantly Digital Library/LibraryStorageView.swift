@@ -107,12 +107,42 @@ struct LibraryStorageView: View {
     @State private var message: String?
 
     var body: some View {
+        #if os(macOS)
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 Text("Library storage").font(.title2)
                 Spacer()
                 Button("Done") { dismiss() }.disabled(working != nil)
             }
+            storageOptions
+        }
+        .padding(24)
+        .frame(width: 520)
+        .disabled(importer.isImporting || working != nil)
+        #else
+        // A navigation bar keeps Done in reach; the options scroll, since they can be taller
+        // than the sheet.
+        NavigationStack {
+            ScrollView {
+                storageOptions
+                    .padding(24)
+                    .frame(maxWidth: 600, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .disabled(importer.isImporting || working != nil)
+            }
+            .navigationTitle("Library storage")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.disabled(working != nil)
+                }
+            }
+        }
+        #endif
+    }
+
+    private var storageOptions: some View {
+        VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 2) {
                 Label(library.locationDescription.title, systemImage: library.locationDescription.symbol)
                     .font(.callout.weight(.semibold))
@@ -159,9 +189,6 @@ struct LibraryStorageView: View {
             if let working { ProgressView(working.progressLabel) }
             if let message { Text(message).foregroundStyle(.secondary) }
         }
-        .padding(24)
-        .frame(width: 520)
-        .disabled(importer.isImporting || working != nil)
     }
 
     private var syncSection: some View {
