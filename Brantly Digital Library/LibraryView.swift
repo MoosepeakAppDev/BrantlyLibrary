@@ -1283,6 +1283,11 @@ struct EditMetadataView: View {
                 }
             }
             .formStyle(.grouped)
+            #if os(iOS)
+            // Inline in the details pane, the grouped backdrop reached up behind the floating
+            // tabs; the sections sit on the pane's own background instead.
+            .scrollContentBackground(compact ? .hidden : .automatic)
+            #endif
             .textFieldStyle(.roundedBorder)
             .padding(.horizontal, 12)
             .disabled(isLoadingMetadata)
@@ -1309,8 +1314,11 @@ struct EditMetadataView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!canSave)
                 }
-                .padding(12)
-                .background(.bar)
+                .padding(.vertical, 12)
+                .padding(.horizontal, paneEdgeInset)
+                // Stay below the Details, Related Work and Notes tabs, which float over the
+                // top of the pane on iPadOS, rather than extending behind them.
+                .background(.bar, ignoresSafeAreaEdges: [])
                 .overlay(alignment: .bottom) { Divider() }
             }
         }
