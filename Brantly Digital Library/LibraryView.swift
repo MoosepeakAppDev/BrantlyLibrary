@@ -472,7 +472,11 @@ private struct LibraryCenterContent: View {
                     showPreview: $browser.showPreview
                 )
             }
+            #if os(macOS)
             .frame(minWidth: 350)
+            #endif
+            // iPadOS can make this column narrower than its minimum; a fixed minimum width then
+            // pushes the shelf past both edges of the column, clipping text at the screen edge.
             .navigationSplitViewColumnWidth(min: 350, ideal: 560, max: 1000)
             .searchable(text: $browser.query, prompt: "Title, author, publication, series, or tag")
             .task(id: modifiedDatesKey) {
@@ -509,7 +513,7 @@ private struct LibraryStatusBar: View {
                 .disabled(!canPreview)
                 .help(showPreview ? "Hide the file preview" : "Open the file preview")
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, paneEdgeInset)
             .padding(.vertical, 4)
         }
         .background(.bar)
@@ -857,7 +861,7 @@ private struct ImportStatusFooter: View {
                     .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, paneEdgeInset)
         .padding(.vertical, 8)
         .background(.bar)
     }
@@ -901,10 +905,10 @@ private struct BookshelfContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             BookshelfHeader(count: books.count, sort: $sort, ascending: $ascending, grid: $grid)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, paneEdgeInset)
             if isImporting {
                 ProgressView("Importing books…", value: importProgress)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, paneEdgeInset)
             }
             if books.isEmpty {
                 ScrollView {
@@ -943,7 +947,7 @@ private struct BookshelfContent: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, paneEdgeInset)
                     .padding(.bottom, 16)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -951,6 +955,10 @@ private struct BookshelfContent: View {
                 Table(books, selection: $selection, sortOrder: sortOrder, columnCustomization: $columnCustomization) {
                     TableColumn("Name", sortUsing: BookColumnComparator(.name)) { book in
                         Text(book.title).lineLimit(2).help(book.title)
+                            #if os(iOS)
+                            // List rows start 16 points in; line them up with the header above.
+                            .padding(.leading, paneEdgeInset - 16)
+                            #endif
                     }
                     .width(min: 160, ideal: 260)
                     .customizationID("name")

@@ -20,6 +20,14 @@ typealias PlatformView = NSView
 typealias PlatformView = UIView
 #endif
 
+/// The space between the edge of a pane and its text. iPad panes can meet the screen edge and
+/// its rounded corners, so they keep a wider margin.
+#if os(macOS)
+let paneEdgeInset: CGFloat = 16
+#else
+let paneEdgeInset: CGFloat = 20
+#endif
+
 extension Notification.Name {
     /// Posted on the main thread just before the app quits.
     static var appWillTerminate: Notification.Name {
