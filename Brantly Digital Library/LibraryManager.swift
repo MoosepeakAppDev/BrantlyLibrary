@@ -40,6 +40,8 @@ final class LibraryManager {
     /// Each record's JSON as last written, so a save re-encodes only the records that changed.
     @ObservationIgnored private var encodedBooks: [UUID: (book: Book, json: Data)] = [:]
     @ObservationIgnored private var prepareTask: Task<Void, Never>?
+    /// The records of the last catalog read, so the next read decodes only records that changed.
+    @ObservationIgnored private(set) var recordCache: CatalogRecordCache?
     /// When this session last copied a saved catalog to History.
     @ObservationIgnored private var lastHistorySnapshot: Date?
     /// The shortest time, in seconds, between History copies of saved catalogs.
@@ -131,9 +133,23 @@ final class LibraryManager {
     }
 
     nonisolated private static func decode(_ data: Data, at root: URL) throws -> Library {
+        try decode(data, at: root, reusing: nil).library
+    }
+
+    /// Decodes a catalog and resolves its paths against the library folder.
+    /// - Parameter cache: Records from an earlier read to reuse where their JSON is unchanged, or
+    ///   nil to decode everything without making a cache for the next read.
+    nonisolated private static func decode(_ data: Data, at root: URL, reusing cache: CatalogRecordCache?) throws -> (library: Library, cache: CatalogRecordCache?) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var snapshot = try decoder.decode(Library.self, from: data)
+        let (stored, nextCache) = try CatalogRecords.decode(data, reusing: cache, decoder: decoder)
+        return (try resolved(stored, at: root), nextCache)
+    }
+
+    /// Turns the paths of a catalog as stored into full paths inside the library folder, after
+    /// checking that none leads outside it, and notes which records have a stored cover.
+    nonisolated private static func resolved(_ stored: Library, at root: URL) throws -> Library {
+        var snapshot = stored
         // Computed once: resolving it per book was a large part of loading a big library.
         let base = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         let storedCovers = Self.storedCoverIDs(in: root)
@@ -368,9 +384,10 @@ final class LibraryManager {
         let catalog = root.appendingPathComponent("catalog.json")
         let snapshot: Library
         let data: Data?
+        var cache: CatalogRecordCache?
         if FileManager.default.fileExists(atPath: catalog.path) {
             data = try CloudFile.coordinatedData(at: catalog)
-            snapshot = try Self.decode(data ?? Data(), at: root)
+            (snapshot, cache) = try Self.decode(data ?? Data(), at: root, reusing: recordCache ?? CatalogRecordCache())
         } else if createIfMissing {
             if remembersLocation, let legacy = UserDefaults.standard.data(forKey: "libraries") {
                 let decoder = JSONDecoder()
@@ -385,11 +402,12 @@ final class LibraryManager {
             data = encoded.data
             try writeNewCatalog(encoded.data, to: catalog)
         } else { throw LibraryStorageError.unavailable }
-        apply(snapshot, data: data, from: root)
+        apply(snapshot, data: data, from: root, cache: cache)
     }
 
     /// Makes a read catalog the one in use.
-    private func apply(_ snapshot: Library, data: Data?, from root: URL) {
+    /// - Parameter cache: The catalog's records as stored, from reading it; nil for a new catalog.
+    private func apply(_ snapshot: Library, data: Data?, from root: URL, cache: CatalogRecordCache?) {
         directory = root
         library = snapshot
         libraryID = snapshot.id
@@ -398,16 +416,26 @@ final class LibraryManager {
         lastHistorySnapshot = nil
         books = snapshot.books
         errorMessage = nil
-        AppLog.storage.debug("Loaded catalog: \(snapshot.books.count) records")
-        prepareEncodedBooks()
+        AppLog.storage.debug("Loaded catalog: \(snapshot.books.count) records, \(cache.map { $0.decodedCount } ?? snapshot.books.count) decoded")
+        recordCache = cache
+        if let cache, !cache.isEmpty {
+            // The catalog's own JSON for each record is what a save would write for it.
+            prepareTask?.cancel()
+            prepareTask = nil
+            encodedBooks = cache.encoded
+        } else {
+            prepareEncodedBooks()
+        }
     }
 
     /// Reads and decodes a catalog away from the main thread; decoding a large one takes a
     /// noticeable fraction of a second.
-    nonisolated private static func readCatalog(at root: URL) async throws -> (data: Data, library: Library) {
+    /// - Parameter cache: Records from the last read; only records whose JSON differs are decoded.
+    nonisolated private static func readCatalog(at root: URL, reusing cache: CatalogRecordCache) async throws -> (data: Data, library: Library, cache: CatalogRecordCache?) {
         try await Task.detached(priority: .userInitiated) {
             let data = try CloudFile.coordinatedData(at: root.appendingPathComponent("catalog.json"))
-            return (data, try decode(data, at: root))
+            let (library, nextCache) = try decode(data, at: root, reusing: cache)
+            return (data, library, nextCache)
         }.value
     }
 
@@ -420,13 +448,14 @@ final class LibraryManager {
         isLoading = true
         let root = directory
         let catalogBefore = loadedCatalog
+        let cache = recordCache ?? CatalogRecordCache()
         loadTask = Task {
             defer {
                 isLoading = false
                 loadTask = nil
             }
             do {
-                let (data, snapshot) = try await Self.readCatalog(at: root)
+                let (data, snapshot, nextCache) = try await Self.readCatalog(at: root, reusing: cache)
                 // Another library was opened meanwhile.
                 guard directory == root else { return }
                 if hasUnsavedEdits || loadedCatalog != catalogBefore {
@@ -435,7 +464,7 @@ final class LibraryManager {
                     flushPendingSave()
                     return
                 }
-                apply(snapshot, data: data, from: root)
+                apply(snapshot, data: data, from: root, cache: nextCache)
             } catch {
                 errorMessage = "\(failure): \(error.localizedDescription)"
             }
@@ -591,6 +620,7 @@ final class LibraryManager {
         var savedSnapshot = snapshot
         var savedData = Data()
         var wroteHistory = false
+        var mergedCache: CatalogRecordCache?
         let now = Date()
         // The catalog itself always holds the newest state, and the state it replaces at the start
         // of a session or from another Mac is always kept. Other snapshots are spaced out, since
@@ -600,8 +630,11 @@ final class LibraryManager {
             do {
                 let currentData = try Data(contentsOf: url)
                 if let loadedCatalog, currentData != loadedCatalog {
-                    let base = try Self.decode(loadedCatalog, at: directory)
-                    let remote = try Self.decode(currentData, at: directory)
+                    // Both catalogs share most records with the last one read, so few need decoding.
+                    let cache = recordCache ?? CatalogRecordCache()
+                    let base = try Self.decode(loadedCatalog, at: directory, reusing: cache).library
+                    let (remote, remoteCache) = try Self.decode(currentData, at: directory, reusing: cache)
+                    mergedCache = remoteCache
                     savedSnapshot = Self.mergedCatalog(base: base, local: snapshot, remote: remote)
                     let conflicts = savedSnapshot.books.count { $0.conflictOf != nil } - snapshot.books.count { $0.conflictOf != nil }
                     AppLog.storage.notice("Merged catalog changes from another device; \(max(conflicts, 0)) new conflict copies")
@@ -627,6 +660,7 @@ final class LibraryManager {
         if let writeError { throw writeError }
         AppLog.storage.debug("Saved catalog: \(savedSnapshot.books.count) records, \(savedData.count) bytes, \(Date().timeIntervalSince(now) * 1000, format: .fixed(precision: 0)) ms")
         loadedSnapshotArchived = true
+        if let mergedCache { recordCache = mergedCache }
         if historyDue { lastHistorySnapshot = now }
         if wroteHistory { Self.pruneHistory(in: history) }
         loadedCatalog = savedData
