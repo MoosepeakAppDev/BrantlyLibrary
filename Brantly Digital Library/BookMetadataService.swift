@@ -142,6 +142,38 @@ enum MetadataError: LocalizedError {
     }
 }
 
+/// What a document's opening pages say, gathered once and compared with a record's details.
+nonisolated struct DocumentEvidence: Sendable {
+    let text: String
+    /// The largest-type text on the first page, often the title.
+    let heading: String?
+    /// The names just below the heading, formatted as the catalog stores them.
+    let byline: String?
+    private let words: Set<String>
+
+    init(text: String, heading: String?, byline: String?) {
+        self.text = text
+        self.heading = heading
+        self.byline = byline
+        words = Set(TitleAnalysis.words(text))
+    }
+
+    /// Whether the document shows this title: nearly all its words appear in the opening pages.
+    /// Titles that are numbers, dates, or file names have too few words to be confirmed.
+    func confirms(title: String) -> Bool {
+        let titleWords = TitleAnalysis.words(title).filter { $0.count >= 3 && $0.contains(where: \.isLetter) }
+        guard titleWords.count >= 2 || (titleWords.count == 1 && title.split(separator: " ").count == 1) else { return false }
+        let found = titleWords.filter(words.contains).count
+        return Double(found) / Double(titleWords.count) >= 0.75
+    }
+
+    /// Whether the document names one of these authors.
+    func confirms(author: String) -> Bool {
+        let families = TitleAnalysis.familyNames(author).filter { $0.count >= 2 }
+        return !families.isEmpty && families.contains(where: words.contains)
+    }
+}
+
 enum BookMetadataService {
     // All file parsing and thumbnail work runs away from the UI actor.
     nonisolated static func extract(url: URL, format: BookFormat) async throws -> ExtractedMetadata {
@@ -227,8 +259,16 @@ enum BookMetadataService {
                 }
             }
         }
-        // Title and copyright/cataloging pages often follow series and half-title pages.
-        let openingText = (0..<min(document.pageCount, 6)).compactMap { index -> String? in
+        result = result.fillingGaps(from: parseOpeningPages(openingPagesText(document)))
+        if let image = document.page(at: 0)?.thumbnail(of: CGSize(width: 320, height: 480), for: .cropBox),
+           let data = image.imageData { result.coverData = thumbnail(data) }
+        return result
+    }
+
+    /// The text of a PDF's first six pages, where title, author, and copyright pages sit behind
+    /// any series and half-title pages. Pages with no text layer are read with OCR.
+    nonisolated static func openingPagesText(_ document: PDFDocument) -> String {
+        (0..<min(document.pageCount, 6)).compactMap { index -> String? in
             guard let page = document.page(at: index) else { return nil }
             let text = page.string ?? ""
             // Image-only copyright pages need OCR; use selectable text whenever available.
@@ -237,31 +277,71 @@ enum BookMetadataService {
             guard let cgImage = image.cgImageRepresentation else { return text }
             return (try? recognizeText(in: cgImage)) ?? text
         }.joined(separator: "\n")
-        result = result.fillingGaps(from: parseOpeningPages(openingText))
-        if let image = document.page(at: 0)?.thumbnail(of: CGSize(width: 320, height: 480), for: .cropBox),
-           let data = image.imageData { result.coverData = thumbnail(data) }
-        return result
     }
 
-    /// The text set in the largest type on a PDF's first page with text, which for articles and
-    /// reports is usually the title. Only a guess: confirm it against a catalog before using it.
-    nonisolated static func headingText(at url: URL) -> String? {
+    /// What a PDF's opening pages actually say, to check a record's title and author against
+    /// rather than trusting the details stored in the file, which often name a working file
+    /// ("07 qxp") or the account that saved it.
+    nonisolated static func evidence(at url: URL) -> DocumentEvidence? {
         guard let document = PDFDocument(url: url), !document.isLocked else { return nil }
+        let text = openingPagesText(document)
+        guard text.filter(\.isLetter).count >= 40 else { return nil }
+        let (heading, byline) = headingAndByline(in: document)
+        return DocumentEvidence(text: text, heading: heading, byline: byline)
+    }
+
+    /// The text set in the largest type on the first page with text, which for articles and
+    /// reports is usually the title, and the line of names just below it, usually the authors.
+    nonisolated static func headingAndByline(in document: PDFDocument) -> (heading: String?, byline: String?) {
         for index in 0..<min(document.pageCount, 2) {
             guard let text = document.page(at: index)?.attributedString, text.length > 0 else { continue }
-            var runs: [(size: CGFloat, text: String)] = []
+            var runs: [(size: CGFloat, range: NSRange, text: String)] = []
             text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, range, _ in
                 guard let font = value as? PlatformFont else { return }
-                runs.append((font.pointSize, text.attributedSubstring(from: range).string))
+                runs.append((font.pointSize, range, text.attributedSubstring(from: range).string))
             }
             // Only runs that contain words compete; large page numbers or drop caps do not.
             let wordy = runs.filter { $0.text.filter(\.isLetter).count >= 3 }
             guard let largest = wordy.map(\.size).max() else { continue }
-            let heading = runs.filter { abs($0.size - largest) < 0.5 }.map(\.text).joined(separator: " ")
-                .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-            if heading.count >= 8, heading.count <= 300, heading.split(separator: " ").count >= 2 { return heading }
+            let headingRuns = runs.filter { abs($0.size - largest) < 0.5 }
+            // Repository stamps such as "www.ssoar.info" sometimes share the title's type size.
+            let heading = collapsed(headingRuns.map(\.text).joined(separator: " ")
+                .replacingOccurrences(of: #"(?i)\b(?:https?://|www\.)\S+"#, with: " ", options: .regularExpression))
+            guard heading.count >= 8, heading.count <= 300, heading.split(separator: " ").count >= 2 else { continue }
+            let end = headingRuns.map { $0.range.location + $0.range.length }.max() ?? 0
+            let rest = (text.string as NSString).substring(from: min(end, text.length))
+            let byline = rest.components(separatedBy: .newlines).map(collapsed).filter { !$0.isEmpty }.prefix(4).lazy.compactMap(names(inByline:)).first
+            return (heading, byline)
         }
-        return nil
+        return (nil, nil)
+    }
+
+    /// Authors in a line such as "Steve Hinchliffe and Nick J. Ward" or "A. Smith, B. Jones¹",
+    /// formatted as the catalog stores names. Nil when the line does not read as names.
+    nonisolated static func names(inByline line: String) -> String? {
+        let cleaned = line.filter { !"*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰".contains($0) }.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: #"^(?i:by)\s+"#, with: "", options: .regularExpression)
+        // Affiliations, organizations, and lines such as "Medically reviewed by…" are not bylines.
+        guard (4...120).contains(cleaned.count), !cleaned.contains(where: \.isNumber),
+              cleaned.range(of: #"(?i)\b(university|department|institute|college|abstract|journal|vol|issue|press|school|centre|center|introduction|chapter|www|http|reviewed|medically|published|updated|posted|photo|copyright|rights|by|national|division|agency|office|ministry|government|committee|council|foundation|association|society|corporation|security|management)\b"#,
+                            options: .regularExpression) == nil else { return nil }
+        // Commas between names written given-name first separate people, not family and given names.
+        let parts = cleaned.replacingOccurrences(of: #"\s*,\s*(?:and\s+)?"#, with: "; ", options: .regularExpression)
+            .components(separatedBy: CharacterSet(charactersIn: ";&")).flatMap { $0.components(separatedBy: " and ") }
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let lowercaseParticles: Set<String> = ["van", "von", "de", "der", "den", "da", "di", "du", "la", "le", "bin", "al"]
+        let isName: (String) -> Bool = { part in
+            let words = part.split(separator: " ")
+            return (2...5).contains(words.count) && words.allSatisfy { word in
+                lowercaseParticles.contains(word.lowercased()) || word.first?.isUppercase == true
+            }
+        }
+        guard (1...8).contains(parts.count), parts.allSatisfy(isName) else { return nil }
+        return clean(ReferenceImporter.normalizedNames(parts))
+    }
+
+    private nonisolated static func collapsed(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     nonisolated static func recognizeText(in image: CGImage) throws -> String {

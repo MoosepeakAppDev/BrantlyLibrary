@@ -82,3 +82,110 @@ struct MissingDetailsTests {
         #expect(LibrarySidebarSummary(books).missingDetailsCount == 2)
     }
 }
+
+@Suite("Checking titles and authors against the document")
+struct DocumentEvidenceTests {
+    private static let pageText = """
+    Geographies of folded life: How immunity reframes biosecurity
+    Steve Hinchliffe and Nick J. Ward
+    Abstract. This paper considers biosecurity and the immune system.
+    """
+
+    @Test func confirmsOnlyWhatTheDocumentShows() {
+        let evidence = DocumentEvidence(text: Self.pageText, heading: nil, byline: nil)
+        #expect(evidence.confirms(title: "Geographies of Folded Life"))
+        #expect(evidence.confirms(title: "6.1. Wk 5 Geographies of folded life- How immunity reframes biosecurity"))
+        #expect(!evidence.confirms(title: "07 qxp"))
+        #expect(!evidence.confirms(title: "7+maket NV 27 1"))
+        #expect(!evidence.confirms(title: "14 Chyba pp122-136FIX"))
+        #expect(evidence.confirms(author: "Hinchliffe, Steve; Ward, Nick J."))
+        #expect(!evidence.confirms(author: "Brantly, Nataliya"))
+        #expect(!evidence.confirms(author: "MC AKAY"))
+    }
+
+    @Test func readsBylinesAsNames() {
+        #expect(BookMetadataService.names(inByline: "Steve Hinchliffe and Nick J. Ward") == "Hinchliffe, Steve; Ward, Nick J.")
+        #expect(BookMetadataService.names(inByline: "Anna Smith¹, Ben Jones²") == "Smith, Anna; Jones, Ben")
+        #expect(BookMetadataService.names(inByline: "Department of Geography, University of Exeter") == nil)
+        #expect(BookMetadataService.names(inByline: "Volume 12, Issue 3") == nil)
+        #expect(BookMetadataService.names(inByline: "Abstract") == nil)
+    }
+
+    @Test func recognizesWorkingFileTitlesAndAccountAuthors() {
+        for title in ["07 qxp", "6/7/8/2014", "7: 1998", "12.15.24", "14 Chyba pp122-136FIX", "08 29 Feldstein Global AI FORMATTED v2.docx"] {
+            #expect(MetadataRetrieval.isPlaceholderTitle(title), "\(title)")
+        }
+        for author in ["GMC1", "a", "23", "wadwap", "Microsoft Word"] {
+            #expect(MetadataRetrieval.isUnknownAuthor(author), "\(author)")
+        }
+        for author in ["Plato", "UNESCO", "Welch, Suzy", "Post, Washington"] {
+            #expect(!MetadataRetrieval.isUnknownAuthor(author), "\(author)")
+        }
+        // "FINAL" only casts doubt; a document that shows the title settles it.
+        let evidence = DocumentEvidence(text: "THE FINAL DAYS OF THE EMPIRE by Jane Doe", heading: nil, byline: nil)
+        #expect(MetadataRetrieval.isPlaceholderTitle("THE FINAL DAYS OF THE EMPIRE"))
+        #expect(MetadataRetrieval.isTitleConfirmed("THE FINAL DAYS OF THE EMPIRE", by: evidence))
+        #expect(!MetadataRetrieval.isTitleConfirmed("07 qxp", by: evidence))
+    }
+
+    /// Writes a one-page PDF with a large title, a byline, and body text, plus misleading
+    /// details stored in the file, like a typeset article saved from a layout program.
+    private static func makeArticle(title: String, byline: String, at url: URL) throws {
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, [
+            kCGPDFContextTitle: "07 qxp", kCGPDFContextAuthor: "MC AKAY"
+        ] as CFDictionary))
+        context.beginPDFPage(nil)
+        func draw(_ text: String, size: CGFloat, y: CGFloat) {
+            let font = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): font]))
+            context.textPosition = CGPoint(x: 50, y: y)
+            CTLineDraw(line, context)
+        }
+        draw(title, size: 22, y: 700)
+        draw(byline, size: 12, y: 670)
+        draw("Abstract. This study examines how archives record the movement of migratory birds.", size: 10, y: 630)
+        draw("Records from coastal observatories are compared across several decades of fieldwork.", size: 10, y: 615)
+        context.endPDFPage()
+        context.closePDF()
+    }
+
+    @Test func replacesStoredDetailsTheDocumentContradicts() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // A title no catalog holds, so the first page itself is the source.
+        let title = "Zephyrine Ledgers of Quillmouth Observatory Birds"
+        try Self.makeArticle(title: title, byline: "Orla Penhallow and Tamsin Vreeland", at: url)
+
+        var record = Book(title: "07 qxp", author: "MC AKAY", format: .pdf, filePath: url.path, fileSize: 0, addedDate: Date(timeIntervalSince1970: 0))
+        record.research.kind = .article
+        let found = try await MetadataRetrieval.findTitleAndAuthor(for: record)
+        #expect(found.title == title)
+        #expect(found.author == "Penhallow, Orla; Vreeland, Tamsin")
+    }
+
+    @Test func keepsDetailsTheDocumentConfirms() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let title = "Zephyrine Ledgers of Quillmouth Observatory Birds"
+        try Self.makeArticle(title: title, byline: "Orla Penhallow and Tamsin Vreeland", at: url)
+        let record = Book(title: title, author: "Penhallow, Orla; Vreeland, Tamsin", format: .pdf, filePath: url.path, fileSize: 0, addedDate: Date(timeIntervalSince1970: 0))
+        #expect(try await MetadataRetrieval.findTitleAndAuthor(for: record) == record)
+    }
+}
+
+@Suite("First-page headings and bylines")
+struct HeadingAndBylineTests {
+    @Test func rejectsJournalNamesAndSectionLabels() {
+        #expect(!MetadataRetrieval.isPlausibleHeading("Journal of Homeland Security and Emergency Management"))
+        #expect(!MetadataRetrieval.isPlausibleHeading("International Journal of Cyber Warfare"))
+        #expect(!MetadataRetrieval.isPlausibleHeading("Abstract and Key Findings"))
+        #expect(MetadataRetrieval.isPlausibleHeading("Oil and Geopolitics: The Oil Crises of the 1970s"))
+    }
+
+    @Test func rejectsLinesThatAreNotBylines() {
+        #expect(BookMetadataService.names(inByline: "Medically Reviewed By Erica Patino") == nil)
+        #expect(BookMetadataService.names(inByline: "National Cybersecurity Division") == nil)
+        #expect(BookMetadataService.names(inByline: "By Jane Doe") == "Doe, Jane")
+    }
+}

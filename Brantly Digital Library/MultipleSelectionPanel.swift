@@ -42,7 +42,7 @@ struct MultipleSelectionPanel: View {
                 Button("Find Titles and Authors…", systemImage: "text.magnifyingglass") {
                     browser.findingDetailsIDs = ids
                 }
-                .help("Replace placeholder titles and unknown authors using each item’s file, identifiers, and a title search")
+                .help("Check titles and authors against each item’s file and replace any that are missing or that the file doesn’t show")
 
                 Button("Re-suggest Categories", systemImage: "arrow.triangle.2.circlepath") {
                     let changed = library.resuggestAutomaticCategories(for: ids)

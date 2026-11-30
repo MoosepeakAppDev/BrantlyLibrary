@@ -258,22 +258,42 @@ enum MetadataRetrieval {
     // MARK: Missing titles and authors
 
     /// Whether a title is a stand-in left by import rather than a real title: a file name, a bare
-    /// number such as an ISBN, or a name a scanner or word processor gave the file.
+    /// number or date, a name a scanner or word processor gave the file, or a working-file name
+    /// such as "07 qxp" or "Global AI FORMATTED v2".
     static func isPlaceholderTitle(_ title: String) -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return true }
-        // Four digits may be a real title, such as "1984"; other bare numbers are file names.
-        if trimmed.count == 4, trimmed.allSatisfy(\.isASCII), trimmed.allSatisfy(\.isNumber) { return false }
-        if TitleAnalysis.looksLikeFileName(trimmed) { return true }
-        return placeholderTitlePattern.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
+        if isCertainPlaceholderTitle(trimmed) { return true }
+        if fourDigitTitle(trimmed) { return false }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        return workingFilePattern.firstMatch(in: trimmed, range: range) != nil
+            || draftMarkerPattern.firstMatch(in: trimmed, range: range) != nil
     }
 
-    /// Office file names, InDesign exports, and names scanners and word processors give files.
-    /// Compiled once: the library sidebar checks every record's title.
-    private static let placeholderTitlePattern = try! NSRegularExpression(
-        pattern: #"\.(pdf|docx?|pptx?)$|\bindd\b|^(untitled|document\d*|scan\d*|microsoft word\b.*|ecopy, inc\.?)$"#,
+    /// Titles no document can make real: empty, file names, numbers and dates alone, and names
+    /// scanners and word processors give files. Other placeholder signs only cast doubt, which
+    /// the document's own text can settle.
+    static func isCertainPlaceholderTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if fourDigitTitle(trimmed) { return false }
+        if TitleAnalysis.looksLikeFileName(trimmed) || !trimmed.contains(where: \.isLetter) { return true }
+        return generatedNamePattern.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
+    }
+
+    /// Four digits may be a real title, such as "1984"; other bare numbers are file names.
+    private static func fourDigitTitle(_ title: String) -> Bool {
+        title.count == 4 && title.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    // Compiled once: the library sidebar checks every record's title.
+    private static let generatedNamePattern = try! NSRegularExpression(
+        pattern: #"\.(pdf|docx?|pptx?)\b|^(untitled|document\d*|scan\d*|microsoft word\b.*|ecopy, inc\.?)$"#,
         options: .caseInsensitive
     )
+    /// Layout files, page ranges, and version numbers.
+    private static let workingFilePattern = try! NSRegularExpression(pattern: #"\b(indd|qxp)\b|\bpp\d+|\bv\d+\b"#, options: .caseInsensitive)
+    /// Working-file words typed in capitals, such as "FORMATTED" or "pp122-136FIX".
+    private static let draftMarkerPattern = try! NSRegularExpression(pattern: #"(FIX|FINAL|FORMATTED|CORRECTED|DRAFT)\b"#)
 
     /// Also treats a title copied from the record's own file name as a placeholder.
     static func hasPlaceholderTitle(_ book: Book) -> Bool {
@@ -286,12 +306,17 @@ enum MetadataRetrieval {
     /// Word processors and PDF tools often record the program or account as the author.
     private static let unknownAuthors: Set<String> = ["unknown", "unknown author", "anonymous", "microsoft word", "administrator", "admin", "user", "owner"]
 
+    /// Also treats as unknown what cannot be a person's or organization's name: very short
+    /// values, values with digits ("GMC1", "23"), and single lowercase words ("wadwap").
     static func isUnknownAuthor(_ author: String) -> Bool {
         let trimmed = author.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty || (trimmed.count <= 14 && unknownAuthors.contains(trimmed.lowercased()))
+        if trimmed.count <= 2 || trimmed.contains(where: \.isNumber) { return true }
+        if !trimmed.contains(" "), !trimmed.contains(","), trimmed == trimmed.lowercased() { return true }
+        return trimmed.count <= 14 && unknownAuthors.contains(trimmed.lowercased())
     }
 
-    /// Whether the record still lacks a real title or author.
+    /// Whether the record's title or author is missing or looks like a placeholder. This only
+    /// reads the record; `findTitleAndAuthor` also checks real-looking values against the file.
     static func needsTitleOrAuthor(_ book: Book) -> Bool {
         isUnknownAuthor(book.author) || hasPlaceholderTitle(book)
     }
@@ -306,69 +331,135 @@ enum MetadataRetrieval {
         }.first
     }
 
-    /// Fills a placeholder title or unknown author, trying in turn: the record's identifiers, an
-    /// ISBN in its title, the details embedded in or printed in its file (with OCR for scanned
-    /// pages), and finally an Open Library title search for the author. Values that are already
-    /// real are never replaced.
-    /// - Throws: `RetrievalError.notFound` when no source gave a title or author.
+    /// Checks a record's title and author against what its file actually shows, and replaces
+    /// any that are placeholders or that the file does not bear out, such as a working file name
+    /// ("07 qxp") or the account that saved the file. Sources, in turn: the record's identifiers
+    /// or one printed on the PDF's first pages, an ISBN used as the title, the heading of the
+    /// first page confirmed by OpenAlex, a strict catalog title search, the details stored in the
+    /// file, and finally the first page's heading and byline themselves.
+    ///
+    /// Anything taken from a catalog must also appear in the document when the document can be
+    /// read, so a wrong DOI or search result cannot replace one bad value with another.
+    /// - Throws: `RetrievalError.notFound` when nothing better was found.
     static func findTitleAndAuthor(for book: Book) async throws -> Book {
-        guard needsTitleOrAuthor(book) else { return book }
-        var result = book
+        let evidence: DocumentEvidence? = book.hasFile && book.format == .pdf
+            ? await Task.detached(priority: .utility) { BookMetadataService.evidence(at: URL(fileURLWithPath: book.filePath)) }.value
+            : nil
+        var titleSettled = isTitleConfirmed(book.title, by: evidence)
+        var authorSettled = isAuthorConfirmed(book.author, by: evidence)
+        guard !titleSettled || !authorSettled else { return book }
 
-        // 1. An identifier in the record or the PDF's first page.
-        if identifier(for: result) != nil, let retrieved = try? await retrieve(for: result) {
-            result = retrieved
-            if !needsTitleOrAuthor(result) { return result }
+        var result = book
+        /// Takes the unsettled title and author from a candidate the document bears out, then
+        /// fills other empty fields from it.
+        func take(_ candidate: Book) {
+            let titleFits = isTitleConfirmed(candidate.title, by: evidence)
+            // A candidate whose title the document contradicts describes some other work.
+            guard titleFits || (titleSettled && evidence == nil) else { return }
+            if !titleSettled, titleFits {
+                result.title = candidate.title
+                titleSettled = true
+            }
+            if !authorSettled, isAuthorConfirmed(candidate.author, by: evidence) {
+                result.author = candidate.author
+                authorSettled = true
+            }
+            fillOtherFields(from: candidate)
         }
+        /// Fills empty fields other than the title and author, which only pass the checks above.
+        func fillOtherFields(from candidate: Book) {
+            let (title, author) = (result.title, result.author)
+            result = fill(result, from: candidate)
+            result.title = title
+            result.author = author
+        }
+        var done: Bool { titleSettled && authorSettled }
+
+        // 1. An identifier in the record or on the PDF's first pages.
+        if let identifier = identifier(for: result), let online = try? await lookup(identifier) { take(online) }
 
         // 2. An ISBN used as, or in, the title.
-        if let isbn = isbn(inTitle: result.title), let online = try? await lookup(.isbn(isbn)) {
-            result = fill(result, from: online)
-            if !needsTitleOrAuthor(result) { return BookCategorySuggester.applySuggestions(to: result) }
+        if !done, let isbn = isbn(inTitle: book.title), let online = try? await lookup(.isbn(isbn)) { take(online) }
+
+        // 3. The first page's heading, confirmed by a scholarly catalog.
+        if !done, !titleSettled, let heading = evidence?.heading, isPlausibleHeading(heading),
+           let work = await confirmedWork(titled: heading) {
+            take(work.referenceRecord())
         }
 
-        // 3. The file itself: embedded metadata, then the opening pages, scanned with OCR when
-        //    they hold no text. An ISBN found there is looked up as well.
-        if result.hasFile, [.pdf, .epub, .kepub].contains(result.format),
-           let extracted = try? await BookMetadataService.extract(url: URL(fileURLWithPath: result.filePath), format: result.format) {
-            var local = ReferenceImporter.emptyRecord()
-            local.title = extracted.title ?? ""
-            local.author = extracted.author ?? ""
-            local.isbn = extracted.isbn
-            local.publisher = extracted.publisher
-            result = fill(result, from: local)
-            if !needsTitleOrAuthor(result) { return BookCategorySuggester.applySuggestions(to: result) }
-        }
-
-        // 4. For a placeholder title, the heading of the PDF's first page, used only once a
-        //    scholarly catalog confirms a work with nearly the same title.
-        if hasPlaceholderTitle(result), result.hasFile, result.format == .pdf {
-            let url = URL(fileURLWithPath: result.filePath)
-            if let heading = await Task.detached(priority: .utility, operation: { BookMetadataService.headingText(at: url) }).value,
-               let work = await confirmedWork(titled: heading) {
-                result = fill(result, from: work.referenceRecord())
-                if !needsTitleOrAuthor(result) { return BookCategorySuggester.applySuggestions(to: result) }
-            }
-        }
-
-        // 5. A title search for the author of a record whose title is real: scholarly works
+        // 4. With the title settled, a strict catalog search for its author: scholarly works
         //    first, then books.
-        if !hasPlaceholderTitle(result), isUnknownAuthor(result.author) {
+        if !done, titleSettled {
             let parsed = TitleAnalysis.parse(result.title)
-            if let work = await confirmedWork(titled: parsed.title), !work.authors.isEmpty {
-                result = fill(result, from: work.referenceRecord())
-            } else if let match = await BookMatcher.bestSearchMatch(title: parsed.title, author: parsed.author), !isUnknownAuthor(match.author) {
-                result.author = match.author
-            } else if let author = parsed.author, !isUnknownAuthor(author) {
-                // Titles such as "Torture and the Ticking Bomb - Bob Brecher" name the author.
-                result.author = author
+            if let work = await confirmedWork(titled: parsed.title) { take(work.referenceRecord()) }
+            if !authorSettled, let match = await BookMatcher.bestSearchMatch(title: parsed.title, author: parsed.author) {
+                var candidate = ReferenceImporter.emptyRecord()
+                candidate.title = result.title
+                candidate.author = match.author
+                take(candidate)
             }
+        }
+
+        // 5. The details stored in the file, used only where the document bears them out.
+        if !done, result.hasFile, [.pdf, .epub, .kepub].contains(result.format),
+           let extracted = try? await BookMetadataService.extract(url: URL(fileURLWithPath: result.filePath), format: result.format) {
+            var candidate = ReferenceImporter.emptyRecord()
+            candidate.title = extracted.title ?? ""
+            candidate.author = extracted.author ?? ""
+            candidate.isbn = extracted.isbn
+            candidate.publisher = extracted.publisher
+            if !titleSettled, isTitleConfirmed(candidate.title, by: evidence) {
+                result.title = candidate.title
+                titleSettled = true
+            }
+            if !authorSettled, isAuthorConfirmed(candidate.author, by: evidence) {
+                result.author = candidate.author
+                authorSettled = true
+            }
+            fillOtherFields(from: candidate)
+        }
+
+        // 6. The first page itself: its heading as the title and the names below it as the
+        //    authors, when no catalog knows the work.
+        if !titleSettled, let heading = evidence?.heading, isPlausibleHeading(heading) {
+            result.title = heading
+            titleSettled = true
+        }
+        if !authorSettled, let byline = evidence?.byline {
+            result.author = byline
+            authorSettled = true
         }
 
         guard result != book else {
             throw RetrievalError.notFound("a title or author for “\(book.title)”")
         }
         return BookCategorySuggester.applySuggestions(to: result)
+    }
+
+    /// A title the document shows; without a readable document, any title that looks real.
+    static func isTitleConfirmed(_ title: String, by evidence: DocumentEvidence?) -> Bool {
+        guard !isCertainPlaceholderTitle(title) else { return false }
+        guard let evidence else { return !isPlaceholderTitle(title) }
+        return evidence.confirms(title: title)
+    }
+
+    /// An author the document names; without a readable document, any author that looks real.
+    static func isAuthorConfirmed(_ author: String, by evidence: DocumentEvidence?) -> Bool {
+        let trimmed = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 2, !unknownAuthors.contains(trimmed.lowercased()) else { return false }
+        guard let evidence else { return !isUnknownAuthor(author) }
+        return evidence.confirms(author: author)
+    }
+
+    /// Whether a first-page heading reads as a title rather than a journal name or section label.
+    static func isPlausibleHeading(_ heading: String) -> Bool {
+        let words = heading.split(separator: " ")
+        guard (3...30).contains(words.count), !isPlaceholderTitle(heading) else { return false }
+        // Section labels, and journal names printed above an article's title.
+        let label = #"(?i)^(abstract|contents|table of contents|introduction|preface|acknowledg(e)?ments|chapter \d+|references|index)\b"#
+        let journal = #"(?i)^(the )?(international )?(journal|annals|proceedings|transactions|bulletin|review) of\b|\b(journal|quarterly|newsletter|magazine)$|\bvol\.|\bissn\b"#
+        return heading.range(of: label, options: .regularExpression) == nil
+            && heading.range(of: journal, options: .regularExpression) == nil
     }
 
     /// The OpenAlex work whose title nearly matches, or nil. Matching is strict, since a loose

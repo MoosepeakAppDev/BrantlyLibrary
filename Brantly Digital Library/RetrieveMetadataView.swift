@@ -26,7 +26,7 @@ struct RetrieveMetadataView: View {
         VStack(alignment: .leading, spacing: 12) {
             if findsTitleAndAuthor {
                 Text("Find titles and authors").font(.title2.bold())
-                Text("Looks for each item’s title and author in its identifiers, its file name, the details inside its file, and the text of its first pages, reading scanned pages with text recognition. Only placeholder titles and unknown authors are replaced.")
+                Text("Checks each item’s title and author against the text of its first pages, reading scanned pages with text recognition. Titles and authors that are missing, or that the document doesn’t show — such as a working file name or the account that saved the file — are replaced from the item’s identifiers, catalog matches the document confirms, or the first page itself. Details the document confirms are kept.")
                     .foregroundStyle(.secondary)
             } else {
                 Text("Retrieve metadata").font(.title2.bold())
