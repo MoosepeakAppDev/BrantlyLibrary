@@ -24,8 +24,6 @@ struct LibraryView: View {
     @State private var statusBook: Book?
     /// Sends a DOI or arXiv ID found in an imported PDF to Crossref or arXiv to fill its details.
     @AppStorage(FileImporter.lookUpKey) private var lookUpOnImport = true
-    /// The reference-only record a file is being attached to.
-    @State private var attaching: Book?
     /// File modification dates for the Date Modified sort and column.
     @State private var modifiedDates: [UUID: Date] = [:]
 
@@ -40,13 +38,6 @@ struct LibraryView: View {
             projectName: sidebarSelection.projectName, query: browser.query, sort: browser.sort, ascending: browser.ascending
         )
         return shelfCache.books(library.books, filter: filter, modified: modifiedDates)
-    }
-
-    private func attach(_ url: URL, to id: UUID) {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        do { try library.attachFile(url, to: id) }
-        catch { library.errorMessage = "Could not attach the file: \(error.localizedDescription)" }
     }
 
     /// Changes whenever modification dates could be out of date: books added or removed,
@@ -126,184 +117,13 @@ struct LibraryView: View {
                 .help("Import books and PDFs. Hold for more ways to add references.")
             }
         } detail: {
-            if showingAcademicSearch {
-                EmbeddedAcademicSearchView(close: { showingAcademicSearch = false })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .navigationSplitViewColumnWidth(min: 600, ideal: 1100)
-            } else if readers.dockedBook != nil && readers.placement == .side {
-                DockedReaderPanel()
-                    .frame(minWidth: 330)
-                    .navigationSplitViewColumnWidth(min: 330, ideal: 600)
-            } else if browser.selectedIDs.count > 1 {
-                MultipleSelectionPanel(books: library.books.filter { browser.selectedIDs.contains($0.id) }, browser: browser)
-                    .navigationTitle("\(browser.selectedIDs.count) selected")
-            } else if let book = library.books.first(where: { $0.id == browser.selectedID }) {
-                TabView {
-                    HorizontalSplit {
-                        if browser.showPreview, book.hasFile, [.pdf, .epub, .kepub].contains(book.format) {
-                            DetailDocumentPreview(book: book)
-                                .frame(minWidth: 300, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                        if inlineEditingBookID == book.id {
-                            EditMetadataView(
-                                book: book,
-                                compact: true,
-                                close: { inlineEditingBookID = nil }
-                            )
-                            .frame(minWidth: 360, idealWidth: 430, maxWidth: 520, maxHeight: .infinity)
-                        } else {
-                        ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                        BookSummaryPanel(
-                            book: book,
-                            open: {
-                                var opened = book
-                                opened.lastOpenDate = Date()
-                                library.updateBook(opened)
-                                readers.dock(opened)
-                            },
-                            attach: { attaching = book }
-                        )
-                        .fileImporter(isPresented: Binding(get: { attaching != nil }, set: { if !$0 { attaching = nil } }),
-                                      allowedContentTypes: FileImporter.contentTypes) { result in
-                            guard let target = attaching else { return }
-                            attaching = nil
-                            if case .success(let url) = result { attach(url, to: target.id) }
-                        }
-                        GroupBox("Metadata") {
-                            VStack(alignment: .leading, spacing: 10) {
-                                LabeledContent("Title", value: book.title)
-                                LabeledContent("Authors", value: book.author)
-                                LabeledContent("Type", value: book.research.kind.rawValue)
-                                LabeledContent("Category", value: book.category.rawValue)
-                                if let genre = book.genre { LabeledContent("Genre", value: genre.rawValue) }
-                                LabeledContent("Format", value: book.kindLabel)
-                        if let published = book.publicationDateText {
-                            LabeledContent("Published", value: published)
-                        } else if let date = book.publicationDate {
-                            LabeledContent("Published", value: date.formatted(date: .abbreviated, time: .omitted))
-                        }
-                        if let publisher = book.publisher { LabeledContent("Publisher", value: publisher) }
-                        if let place = book.publicationPlace { LabeledContent("Publication place", value: place) }
-                                if let year = book.copyrightYear { LabeledContent("Copyright year", value: year) }
-                                if let series = book.series, !series.isEmpty { LabeledContent("Series", value: series) }
-                                if let index = book.seriesIndex { LabeledContent("Series number", value: String(index)) }
-                                if let isbn = book.isbn, !isbn.isEmpty { LabeledContent("ISBN", value: isbn) }
-                                if !book.research.doi.isEmpty { LabeledContent("DOI", value: book.research.doi) }
-                                OpenAlexCitationMetricView(book: book)
-                                if !book.research.pmid.isEmpty { LabeledContent("PMID", value: book.research.pmid) }
-                                if !book.research.arxivID.isEmpty { LabeledContent("arXiv", value: book.research.arxivID) }
-                                if !book.research.issn.isEmpty { LabeledContent("ISSN", value: book.research.issn) }
-                                if !book.research.container.isEmpty { LabeledContent("Publication", value: book.research.container) }
-                                if !book.research.volume.isEmpty { LabeledContent("Volume", value: book.research.volume) }
-                                if !book.research.issue.isEmpty { LabeledContent("Issue", value: book.research.issue) }
-                                if !book.research.pages.isEmpty { LabeledContent("Pages", value: book.research.pages) }
-                                if !book.research.edition.isEmpty { LabeledContent("Edition", value: book.research.edition) }
-                                if !book.research.editors.isEmpty { LabeledContent("Editors", value: book.research.editors) }
-                                if !book.research.accessed.isEmpty { LabeledContent("Accessed", value: book.research.accessed) }
-                                if !book.research.citationKey.isEmpty { LabeledContent("Citation key", value: book.research.citationKey) }
-                                if !book.research.url.isEmpty { LabeledContent("URL", value: book.research.url) }
-                                if !book.research.institution.isEmpty { LabeledContent("Institution", value: book.research.institution) }
-                                if !book.research.thesisType.isEmpty { LabeledContent("Thesis type", value: book.research.thesisType) }
-                                if !book.research.reportNumber.isEmpty { LabeledContent("Report number", value: book.research.reportNumber) }
-                                if !book.research.question.isEmpty { LabeledContent("Research question", value: book.research.question) }
-                                if !book.research.framework.isEmpty { LabeledContent("Framework", value: book.research.framework) }
-                                if !book.research.methods.isEmpty { LabeledContent("Methods", value: book.research.methods) }
-                                if !book.research.population.isEmpty { LabeledContent("Population", value: book.research.population) }
-                                if !book.research.findings.isEmpty { LabeledContent("Findings", value: book.research.findings) }
-                                if !book.research.limitations.isEmpty { LabeledContent("Limitations", value: book.research.limitations) }
-                                if !book.research.interpretation.isEmpty { LabeledContent("Interpretation", value: book.research.interpretation) }
-                                if !book.research.evidencePage.isEmpty { LabeledContent("Evidence page", value: book.research.evidencePage) }
-                                if !book.research.notes.isEmpty { LabeledContent("Research notes", value: book.research.notes) }
-                                if !book.research.statusChecked.isEmpty { LabeledContent("Status checked", value: book.research.statusChecked) }
-                                if !book.research.metadataSource.isEmpty { LabeledContent("Metadata source", value: book.research.metadataSource) }
-                                if !book.research.projects.isEmpty {
-                                    LabeledContent("Collections", value: book.research.projects.keys.sorted().formatted())
-                                }
-                            }
-                            .padding(4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        HStack {
-                            Menu("Copy citation") {
-                                ForEach(CitationStyle.allCases) { style in
-                                    Button(style.rawValue) { CitationFormatter.copy([book], style: style) }
-                                }
-                            }
-                            .fixedSize()
-                            Button("Export citation (RIS)…") {
-                                RISExporter.export(book) { library.errorMessage = $0 }
-                            }
-                        }
-                        Button("Edit metadata", systemImage: "slider.horizontal.3") {
-                            inlineEditingBookID = book.id
-                        }
-                        if book.conflictOf != nil {
-                            Button("Resolve Simultaneous Edit…", systemImage: "arrow.triangle.merge") {
-                                conflictBook = book
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                        Menu("Collections", systemImage: "folder") {
-                            if library.projectNames.isEmpty {
-                                Button("Create Collection…") { showCreateCollection = true }
-                            } else {
-                                ForEach(library.projectNames, id: \.self) { collection in
-                                    Toggle(collection, isOn: Binding(
-                                        get: { book.research.projects[collection] != nil },
-                                        set: { isIncluded in
-                                            var updated = book
-                                            if isIncluded {
-                                                updated.research.projects[collection] = .inbox
-                                            } else {
-                                                updated.research.projects.removeValue(forKey: collection)
-                                            }
-                                            library.updateBook(updated)
-                                        }
-                                    ))
-                                }
-                                Divider()
-                                Button("New Collection…") { showCreateCollection = true }
-                            }
-                        }
-                        Button("Check Retraction & Open Access…", systemImage: "checkmark.shield") { statusBook = book }
-                            .disabled(CrossrefService.normalizedDOI(book.research.doi) == nil)
-                        if !book.research.retractionNotice.isEmpty {
-                            Label(book.research.retractionNotice, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
-                        }
-                        if let url = URL(string: book.research.openAccessPDF), !book.research.openAccessPDF.isEmpty {
-                            Link("Open access PDF", destination: url)
-                        }
-                        Button("Remove from library", role: .destructive) { browser.removing = book }
-                    }
-                    .padding(24)
-                        }
-                        .frame(minWidth: 330, idealWidth: 430)
-                        }
-                    }
-                    .tabItem { Label("Details", systemImage: "info.circle") }
-
-                    RelatedWorkView(book: book)
-                        .tabItem { Label("Related Work", systemImage: "point.3.connected.trianglepath.dotted") }
-
-                    WorkNotesView(book: book)
-                        .tabItem { Label("Notes", systemImage: "note.text") }
-                }
-                .padding(.top, 12)
-                .navigationTitle("Book details")
-            } else {
-                VStack(spacing: 12) {
-                    Image("LibraryWelcome")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel("Brantly bookshelf")
-                    Text("Select a book").font(.title2)
-                    Text("Its story starts here.").foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            LibraryDetailColumn(
+                showingAcademicSearch: $showingAcademicSearch,
+                inlineEditingBookID: $inlineEditingBookID,
+                conflictBook: $conflictBook,
+                statusBook: $statusBook,
+                showCreateCollection: $showCreateCollection
+            )
         }
         #if os(iOS)
         // The default iPad style slides the sidebar over the book list; balanced shifts the
@@ -378,6 +198,210 @@ struct LibraryView: View {
         browser.tag = selection.tagName ?? ""
         browser.query = ""
 
+    }
+}
+
+/// The details column: one book's details, actions for several selected books, or a docked
+/// reader. Selecting books changes only what this view reads, so the sidebar and the shelf are
+/// not redrawn for every tap.
+private struct LibraryDetailColumn: View {
+    @Environment(LibraryManager.self) private var library
+    @Environment(ReaderWorkspace.self) private var readers
+    private var browser: LibraryBrowserState { readers.browser }
+    @Binding var showingAcademicSearch: Bool
+    @Binding var inlineEditingBookID: UUID?
+    @Binding var conflictBook: Book?
+    @Binding var statusBook: Book?
+    @Binding var showCreateCollection: Bool
+    /// The reference-only record a file is being attached to.
+    @State private var attaching: Book?
+
+    var body: some View {
+        if showingAcademicSearch {
+            EmbeddedAcademicSearchView(close: { showingAcademicSearch = false })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationSplitViewColumnWidth(min: 600, ideal: 1100)
+        } else if readers.dockedBook != nil && readers.placement == .side {
+            DockedReaderPanel()
+                .frame(minWidth: 330)
+                .navigationSplitViewColumnWidth(min: 330, ideal: 600)
+        } else if browser.selectedIDs.count > 1 {
+            MultipleSelectionPanel(books: library.books.filter { browser.selectedIDs.contains($0.id) }, browser: browser)
+                .navigationTitle("\(browser.selectedIDs.count) selected")
+        } else if let book = library.books.first(where: { $0.id == browser.selectedID }) {
+            TabView {
+                HorizontalSplit {
+                    if browser.showPreview, book.hasFile, [.pdf, .epub, .kepub].contains(book.format) {
+                        DetailDocumentPreview(book: book)
+                            .frame(minWidth: 300, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    if inlineEditingBookID == book.id {
+                        EditMetadataView(
+                            book: book,
+                            compact: true,
+                            close: { inlineEditingBookID = nil }
+                        )
+                        .frame(minWidth: 360, idealWidth: 430, maxWidth: 520, maxHeight: .infinity)
+                    } else {
+                    ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                    BookSummaryPanel(
+                        book: book,
+                        open: {
+                            var opened = book
+                            opened.lastOpenDate = Date()
+                            library.updateBook(opened)
+                            readers.dock(opened)
+                        },
+                        attach: { attaching = book }
+                    )
+                    .fileImporter(isPresented: Binding(get: { attaching != nil }, set: { if !$0 { attaching = nil } }),
+                                  allowedContentTypes: FileImporter.contentTypes) { result in
+                        guard let target = attaching else { return }
+                        attaching = nil
+                        if case .success(let url) = result { attach(url, to: target.id) }
+                    }
+                    GroupBox("Metadata") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            LabeledContent("Title", value: book.title)
+                            LabeledContent("Authors", value: book.author)
+                            LabeledContent("Type", value: book.research.kind.rawValue)
+                            LabeledContent("Category", value: book.category.rawValue)
+                            if let genre = book.genre { LabeledContent("Genre", value: genre.rawValue) }
+                            LabeledContent("Format", value: book.kindLabel)
+                    if let published = book.publicationDateText {
+                        LabeledContent("Published", value: published)
+                    } else if let date = book.publicationDate {
+                        LabeledContent("Published", value: date.formatted(date: .abbreviated, time: .omitted))
+                    }
+                    if let publisher = book.publisher { LabeledContent("Publisher", value: publisher) }
+                    if let place = book.publicationPlace { LabeledContent("Publication place", value: place) }
+                            if let year = book.copyrightYear { LabeledContent("Copyright year", value: year) }
+                            if let series = book.series, !series.isEmpty { LabeledContent("Series", value: series) }
+                            if let index = book.seriesIndex { LabeledContent("Series number", value: String(index)) }
+                            if let isbn = book.isbn, !isbn.isEmpty { LabeledContent("ISBN", value: isbn) }
+                            if !book.research.doi.isEmpty { LabeledContent("DOI", value: book.research.doi) }
+                            OpenAlexCitationMetricView(book: book)
+                            if !book.research.pmid.isEmpty { LabeledContent("PMID", value: book.research.pmid) }
+                            if !book.research.arxivID.isEmpty { LabeledContent("arXiv", value: book.research.arxivID) }
+                            if !book.research.issn.isEmpty { LabeledContent("ISSN", value: book.research.issn) }
+                            if !book.research.container.isEmpty { LabeledContent("Publication", value: book.research.container) }
+                            if !book.research.volume.isEmpty { LabeledContent("Volume", value: book.research.volume) }
+                            if !book.research.issue.isEmpty { LabeledContent("Issue", value: book.research.issue) }
+                            if !book.research.pages.isEmpty { LabeledContent("Pages", value: book.research.pages) }
+                            if !book.research.edition.isEmpty { LabeledContent("Edition", value: book.research.edition) }
+                            if !book.research.editors.isEmpty { LabeledContent("Editors", value: book.research.editors) }
+                            if !book.research.accessed.isEmpty { LabeledContent("Accessed", value: book.research.accessed) }
+                            if !book.research.citationKey.isEmpty { LabeledContent("Citation key", value: book.research.citationKey) }
+                            if !book.research.url.isEmpty { LabeledContent("URL", value: book.research.url) }
+                            if !book.research.institution.isEmpty { LabeledContent("Institution", value: book.research.institution) }
+                            if !book.research.thesisType.isEmpty { LabeledContent("Thesis type", value: book.research.thesisType) }
+                            if !book.research.reportNumber.isEmpty { LabeledContent("Report number", value: book.research.reportNumber) }
+                            if !book.research.question.isEmpty { LabeledContent("Research question", value: book.research.question) }
+                            if !book.research.framework.isEmpty { LabeledContent("Framework", value: book.research.framework) }
+                            if !book.research.methods.isEmpty { LabeledContent("Methods", value: book.research.methods) }
+                            if !book.research.population.isEmpty { LabeledContent("Population", value: book.research.population) }
+                            if !book.research.findings.isEmpty { LabeledContent("Findings", value: book.research.findings) }
+                            if !book.research.limitations.isEmpty { LabeledContent("Limitations", value: book.research.limitations) }
+                            if !book.research.interpretation.isEmpty { LabeledContent("Interpretation", value: book.research.interpretation) }
+                            if !book.research.evidencePage.isEmpty { LabeledContent("Evidence page", value: book.research.evidencePage) }
+                            if !book.research.notes.isEmpty { LabeledContent("Research notes", value: book.research.notes) }
+                            if !book.research.statusChecked.isEmpty { LabeledContent("Status checked", value: book.research.statusChecked) }
+                            if !book.research.metadataSource.isEmpty { LabeledContent("Metadata source", value: book.research.metadataSource) }
+                            if !book.research.projects.isEmpty {
+                                LabeledContent("Collections", value: book.research.projects.keys.sorted().formatted())
+                            }
+                        }
+                        .padding(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    HStack {
+                        Menu("Copy citation") {
+                            ForEach(CitationStyle.allCases) { style in
+                                Button(style.rawValue) { CitationFormatter.copy([book], style: style) }
+                            }
+                        }
+                        .fixedSize()
+                        Button("Export citation (RIS)…") {
+                            RISExporter.export(book) { library.errorMessage = $0 }
+                        }
+                    }
+                    Button("Edit metadata", systemImage: "slider.horizontal.3") {
+                        inlineEditingBookID = book.id
+                    }
+                    if book.conflictOf != nil {
+                        Button("Resolve Simultaneous Edit…", systemImage: "arrow.triangle.merge") {
+                            conflictBook = book
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Menu("Collections", systemImage: "folder") {
+                        if library.projectNames.isEmpty {
+                            Button("Create Collection…") { showCreateCollection = true }
+                        } else {
+                            ForEach(library.projectNames, id: \.self) { collection in
+                                Toggle(collection, isOn: Binding(
+                                    get: { book.research.projects[collection] != nil },
+                                    set: { isIncluded in
+                                        var updated = book
+                                        if isIncluded {
+                                            updated.research.projects[collection] = .inbox
+                                        } else {
+                                            updated.research.projects.removeValue(forKey: collection)
+                                        }
+                                        library.updateBook(updated)
+                                    }
+                                ))
+                            }
+                            Divider()
+                            Button("New Collection…") { showCreateCollection = true }
+                        }
+                    }
+                    Button("Check Retraction & Open Access…", systemImage: "checkmark.shield") { statusBook = book }
+                        .disabled(CrossrefService.normalizedDOI(book.research.doi) == nil)
+                    if !book.research.retractionNotice.isEmpty {
+                        Label(book.research.retractionNotice, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                    }
+                    if let url = URL(string: book.research.openAccessPDF), !book.research.openAccessPDF.isEmpty {
+                        Link("Open access PDF", destination: url)
+                    }
+                    Button("Remove from library", role: .destructive) { browser.removing = book }
+                }
+                .padding(24)
+                    }
+                    .frame(minWidth: 330, idealWidth: 430)
+                    }
+                }
+                .tabItem { Label("Details", systemImage: "info.circle") }
+
+                RelatedWorkView(book: book)
+                    .tabItem { Label("Related Work", systemImage: "point.3.connected.trianglepath.dotted") }
+
+                WorkNotesView(book: book)
+                    .tabItem { Label("Notes", systemImage: "note.text") }
+            }
+            .padding(.top, 12)
+            .navigationTitle("Book details")
+        } else {
+            VStack(spacing: 12) {
+                Image("LibraryWelcome")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel("Brantly bookshelf")
+                Text("Select a book").font(.title2)
+                Text("Its story starts here.").foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func attach(_ url: URL, to id: UUID) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do { try library.attachFile(url, to: id) }
+        catch { library.errorMessage = "Could not attach the file: \(error.localizedDescription)" }
     }
 }
 
