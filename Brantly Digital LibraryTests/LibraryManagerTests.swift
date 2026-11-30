@@ -157,6 +157,30 @@ struct LibraryManagerTests {
         #expect(Set(library.reopened().books.map(\.title)) == ["Added here", "Added elsewhere"])
     }
 
+    /// Dates set this session keep fractions of a second that catalog.json does not store, so a
+    /// record saved here differs slightly from the same record read back from disk.
+    @Test func recordsSavedThisSessionDoNotConflictWithEditsElsewhere() throws {
+        let library = try TestLibrary()
+        try library.add("Added here")
+        var opened = try library.add("Opened here")
+        opened.lastOpenDate = Date(timeIntervalSince1970: 1_700_000_000.75)
+        library.manager.updateBook(opened)
+        library.manager.flushPendingSave()
+
+        let otherDevice = library.reopened()
+        for var book in otherDevice.books {
+            book.rating = 2
+            otherDevice.updateBook(book)
+        }
+        otherDevice.flushPendingSave()
+
+        try library.add("Third")
+        #expect(library.manager.errorMessage == nil)
+        let books = library.reopened().books
+        #expect(!books.contains { $0.conflictOf != nil })
+        #expect(books.filter { $0.title != "Third" }.allSatisfy { $0.rating == 2 })
+    }
+
     @Test func legacyCatalogWithoutResearchFieldsLoads() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Legacy-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -680,16 +680,20 @@ final class LibraryManager {
         let remoteBooks = Dictionary(uniqueKeysWithValues: remote.books.map { ($0.id, $0) })
         let ids = Set(baseBooks.keys).union(localBooks.keys).union(remoteBooks.keys)
         var books: [Book] = []
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        let same = { (first: Book?, second: Book?) in storedIdentically(first, second, encoder: encoder) }
 
         for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
             let original = baseBooks[id]
             let localBook = localBooks[id]
             let remoteBook = remoteBooks[id]
-            if localBook == original {
+            if same(localBook, original) {
                 if let remoteBook { books.append(remoteBook) }
-            } else if remoteBook == original {
+            } else if same(remoteBook, original) {
                 if let localBook { books.append(localBook) }
-            } else if localBook == remoteBook {
+            } else if same(localBook, remoteBook) {
                 if let localBook { books.append(localBook) }
             } else if let localBook, let remoteBook {
                 books.append(localBook)
@@ -719,6 +723,16 @@ final class LibraryManager {
         }
         merged.notebooks = notebooks
         return merged
+    }
+
+    /// Whether two versions of a record would be saved the same way. A record in memory can hold
+    /// more than the catalog keeps, such as fractions of a second in a date set this session,
+    /// and that difference alone must not count as an edit when merging.
+    nonisolated private static func storedIdentically(_ first: Book?, _ second: Book?, encoder: JSONEncoder) -> Bool {
+        guard let first, let second else { return first == nil && second == nil }
+        if first == second { return true }
+        guard let firstJSON = try? encoder.encode(first), let secondJSON = try? encoder.encode(second) else { return false }
+        return firstJSON == secondJSON
     }
 
     func resolveConflict(originalID: UUID, conflictID: UUID, using resolved: Book) {
