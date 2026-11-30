@@ -505,7 +505,11 @@ private struct LibraryCenterContent: View {
             .searchable(text: $browser.query, prompt: "Title, author, publication, series, or tag")
             .task(id: modifiedDatesKey) {
                 guard browser.sort == .dateModified || !browser.grid else { return }
-                modifiedDates = BookSorter.modificationDates(for: allBooks)
+                // One file-system query per book; read them off the main thread.
+                let books = allBooks
+                let dates = await Task.detached(priority: .userInitiated) { BookSorter.modificationDates(for: books) }.value
+                guard !Task.isCancelled else { return }
+                modifiedDates = dates
             }
     }
 }
