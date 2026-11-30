@@ -152,6 +152,8 @@ struct BookFilter: Equatable {
     var tag = ""
     var genre: FictionGenre?
     var recentlyReadOnly = false
+    /// Only records with a placeholder title or an unknown author.
+    var missingDetailsOnly = false
     var projectName: String?
     var query = ""
     var sort = BookSortKey.dateAdded
@@ -168,6 +170,7 @@ struct BookFilter: Equatable {
         (tag.isEmpty || book.tags.contains(tag)) &&
         (genre == nil || book.genre == genre) &&
         (!recentlyReadOnly || book.lastOpenDate != nil) &&
+        (!missingDetailsOnly || MetadataRetrieval.needsTitleOrAuthor(book)) &&
         (projectName.map { book.research.projects[$0] != nil } ?? true)
     }
 

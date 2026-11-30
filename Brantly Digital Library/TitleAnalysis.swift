@@ -40,9 +40,14 @@ nonisolated enum TitleAnalysis {
         return found
     }
 
+    // Compiled once: the library sidebar checks every record's title.
+    private static let fileExtension = try! NSRegularExpression(pattern: #"\.(pdf|epub|mobi|azw3?|kepub)$"#, options: .caseInsensitive)
+    private static let numberOrUUID = try! NSRegularExpression(pattern: #"^\d+$|^[0-9A-Fa-f-]{32,36}$"#)
+
     static func looksLikeFileName(_ title: String) -> Bool {
-        if title.range(of: #"\.(pdf|epub|mobi|azw3?|kepub)$"#, options: [.regularExpression, .caseInsensitive]) != nil { return true }
-        if title.range(of: #"^\d+$|^[0-9A-Fa-f-]{32,36}$"#, options: .regularExpression) != nil { return true }
+        let range = NSRange(title.startIndex..., in: title)
+        if fileExtension.firstMatch(in: title, range: range) != nil { return true }
+        if numberOrUUID.firstMatch(in: title, range: range) != nil { return true }
         // Underscores or dots standing in for spaces.
         return !title.contains(" ") && (title.contains("_") || title.filter { $0 == "." }.count >= 2)
     }

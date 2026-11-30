@@ -39,6 +39,11 @@ struct MultipleSelectionPanel: View {
                 .disabled(bookCount == 0)
                 .help("Look up each book’s ISBN and review catalog titles, authors, and categories before applying them")
 
+                Button("Find Titles and Authors…", systemImage: "text.magnifyingglass") {
+                    browser.findingDetailsIDs = ids
+                }
+                .help("Replace placeholder titles and unknown authors using each item’s file, identifiers, and a title search")
+
                 Button("Re-suggest Categories", systemImage: "arrow.triangle.2.circlepath") {
                     let changed = library.resuggestAutomaticCategories(for: ids)
                     message = library.errorMessage ?? (changed == 0

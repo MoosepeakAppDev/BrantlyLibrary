@@ -239,11 +239,8 @@ enum MetadataRetrieval {
     /// count as empty.
     static func fill(_ book: Book, from online: Book) -> Book {
         var result = book
-        let fileStem = book.hasFile ? URL(fileURLWithPath: book.filePath).deletingPathExtension().lastPathComponent : ""
-        let placeholderTitle = book.title.isEmpty || book.title == "Untitled" || book.title == fileStem
-            || book.title.range(of: #"^\d+$|^[0-9A-F-]{36}$|\.(pdf|docx?)$"#, options: [.regularExpression, .caseInsensitive]) != nil
-        if placeholderTitle, !online.title.isEmpty { result.title = online.title }
-        if book.author.isEmpty || book.author.localizedCaseInsensitiveCompare("Unknown author") == .orderedSame, !online.author.isEmpty {
+        if hasPlaceholderTitle(book), !online.title.isEmpty, !isPlaceholderTitle(online.title) { result.title = online.title }
+        if isUnknownAuthor(book.author), !isUnknownAuthor(online.author) {
             result.author = online.author
         }
         if book.research.kind == .book, online.research.kind != .book { result.research.kind = online.research.kind }
@@ -256,6 +253,133 @@ enum MetadataRetrieval {
             if result.research[keyPath: path].isEmpty { result.research[keyPath: path] = online.research[keyPath: path] }
         }
         return result
+    }
+
+    // MARK: Missing titles and authors
+
+    /// Whether a title is a stand-in left by import rather than a real title: a file name, a bare
+    /// number such as an ISBN, or a name a scanner or word processor gave the file.
+    static func isPlaceholderTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        // Four digits may be a real title, such as "1984"; other bare numbers are file names.
+        if trimmed.count == 4, trimmed.allSatisfy(\.isASCII), trimmed.allSatisfy(\.isNumber) { return false }
+        if TitleAnalysis.looksLikeFileName(trimmed) { return true }
+        return placeholderTitlePattern.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
+    }
+
+    /// Office file names, InDesign exports, and names scanners and word processors give files.
+    /// Compiled once: the library sidebar checks every record's title.
+    private static let placeholderTitlePattern = try! NSRegularExpression(
+        pattern: #"\.(pdf|docx?|pptx?)$|\bindd\b|^(untitled|document\d*|scan\d*|microsoft word\b.*|ecopy, inc\.?)$"#,
+        options: .caseInsensitive
+    )
+
+    /// Also treats a title copied from the record's own file name as a placeholder.
+    static func hasPlaceholderTitle(_ book: Book) -> Bool {
+        if isPlaceholderTitle(book.title) { return true }
+        guard book.hasFile else { return false }
+        let fileStem = ((book.filePath as NSString).lastPathComponent as NSString).deletingPathExtension
+        return book.title == fileStem
+    }
+
+    /// Word processors and PDF tools often record the program or account as the author.
+    private static let unknownAuthors: Set<String> = ["unknown", "unknown author", "anonymous", "microsoft word", "administrator", "admin", "user", "owner"]
+
+    static func isUnknownAuthor(_ author: String) -> Bool {
+        let trimmed = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || (trimmed.count <= 14 && unknownAuthors.contains(trimmed.lowercased()))
+    }
+
+    /// Whether the record still lacks a real title or author.
+    static func needsTitleOrAuthor(_ book: Book) -> Bool {
+        isUnknownAuthor(book.author) || hasPlaceholderTitle(book)
+    }
+
+    /// An ISBN in a title such as "0521851289.Cambridge.University.Press…" or "9780199202690",
+    /// which bulk downloads often use as file names. Only numbers with a valid check digit count.
+    static func isbn(inTitle title: String) -> String? {
+        let pattern = #"(?<![0-9])(97[89][0-9]{10}|[0-9]{9}[0-9Xx])(?![0-9])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return regex.matches(in: title, range: NSRange(title.startIndex..., in: title)).lazy.compactMap { match in
+            Range(match.range(at: 1), in: title).flatMap { BookMetadataService.normalizedISBN(String(title[$0])) }
+        }.first
+    }
+
+    /// Fills a placeholder title or unknown author, trying in turn: the record's identifiers, an
+    /// ISBN in its title, the details embedded in or printed in its file (with OCR for scanned
+    /// pages), and finally an Open Library title search for the author. Values that are already
+    /// real are never replaced.
+    /// - Throws: `RetrievalError.notFound` when no source gave a title or author.
+    static func findTitleAndAuthor(for book: Book) async throws -> Book {
+        guard needsTitleOrAuthor(book) else { return book }
+        var result = book
+
+        // 1. An identifier in the record or the PDF's first page.
+        if identifier(for: result) != nil, let retrieved = try? await retrieve(for: result) {
+            result = retrieved
+            if !needsTitleOrAuthor(result) { return result }
+        }
+
+        // 2. An ISBN used as, or in, the title.
+        if let isbn = isbn(inTitle: result.title), let online = try? await lookup(.isbn(isbn)) {
+            result = fill(result, from: online)
+            if !needsTitleOrAuthor(result) { return BookCategorySuggester.applySuggestions(to: result) }
+        }
+
+        // 3. The file itself: embedded metadata, then the opening pages, scanned with OCR when
+        //    they hold no text. An ISBN found there is looked up as well.
+        if result.hasFile, [.pdf, .epub, .kepub].contains(result.format),
+           let extracted = try? await BookMetadataService.extract(url: URL(fileURLWithPath: result.filePath), format: result.format) {
+            var local = ReferenceImporter.emptyRecord()
+            local.title = extracted.title ?? ""
+            local.author = extracted.author ?? ""
+            local.isbn = extracted.isbn
+            local.publisher = extracted.publisher
+            result = fill(result, from: local)
+            if !needsTitleOrAuthor(result) { return BookCategorySuggester.applySuggestions(to: result) }
+        }
+
+        // 4. For a placeholder title, the heading of the PDF's first page, used only once a
+        //    scholarly catalog confirms a work with nearly the same title.
+        if hasPlaceholderTitle(result), result.hasFile, result.format == .pdf {
+            let url = URL(fileURLWithPath: result.filePath)
+            if let heading = await Task.detached(priority: .utility, operation: { BookMetadataService.headingText(at: url) }).value,
+               let work = await confirmedWork(titled: heading) {
+                result = fill(result, from: work.referenceRecord())
+                if !needsTitleOrAuthor(result) { return BookCategorySuggester.applySuggestions(to: result) }
+            }
+        }
+
+        // 5. A title search for the author of a record whose title is real: scholarly works
+        //    first, then books.
+        if !hasPlaceholderTitle(result), isUnknownAuthor(result.author) {
+            let parsed = TitleAnalysis.parse(result.title)
+            if let work = await confirmedWork(titled: parsed.title), !work.authors.isEmpty {
+                result = fill(result, from: work.referenceRecord())
+            } else if let match = await BookMatcher.bestSearchMatch(title: parsed.title, author: parsed.author), !isUnknownAuthor(match.author) {
+                result.author = match.author
+            } else if let author = parsed.author, !isUnknownAuthor(author) {
+                // Titles such as "Torture and the Ticking Bomb - Bob Brecher" name the author.
+                result.author = author
+            }
+        }
+
+        guard result != book else {
+            throw RetrievalError.notFound("a title or author for “\(book.title)”")
+        }
+        return BookCategorySuggester.applySuggestions(to: result)
+    }
+
+    /// The OpenAlex work whose title nearly matches, or nil. Matching is strict, since a loose
+    /// match would give a record someone else's author.
+    private static func confirmedWork(titled title: String) async -> OpenAlexWork? {
+        var query = ReferenceImporter.emptyRecord()
+        query.title = title
+        guard title.split(separator: " ").count >= 2,
+              let work = try? await OpenAlexService().lookup(query),
+              TitleAnalysis.similarity(title, work.title) >= 0.85 else { return nil }
+        return work
     }
 
     /// Finds an identifier for the record and fills its gaps from the matching service.

@@ -35,6 +35,7 @@ struct LibraryView: View {
             category: browser.category, format: browser.format, referenceKind: browser.referenceKind,
             flag: browser.flag, flaggedOnly: sidebarSelection == .flagged, conflictsOnly: sidebarSelection == .conflicts,
             tag: browser.tag, genre: sidebarSelection.genre, recentlyReadOnly: sidebarSelection == .recentlyRead,
+            missingDetailsOnly: sidebarSelection == .missingDetails,
             projectName: sidebarSelection.projectName, query: browser.query, sort: browser.sort, ascending: browser.ascending
         )
         return shelfCache.books(library.books, filter: filter, modified: modifiedDates)
@@ -139,6 +140,9 @@ struct LibraryView: View {
         .sheet(isPresented: $showAppSettings) { IPadSettingsView() }
         #endif
         .sheet(item: $browser.cleanupRequest) { BookCleanupView(request: $0) }
+        .sheet(isPresented: Binding(get: { browser.findingDetailsIDs != nil }, set: { if !$0 { browser.findingDetailsIDs = nil } })) {
+            RetrieveMetadataView(books: library.books.filter { browser.findingDetailsIDs?.contains($0.id) == true }, findsTitleAndAuthor: true)
+        }
         .confirmationDialog(
             "Remove \(browser.removingIDs?.count ?? 0) items from your library?",
             isPresented: Binding(get: { browser.removingIDs != nil }, set: { if !$0 { browser.removingIDs = nil } })
@@ -476,7 +480,8 @@ private struct LibraryCenterContent: View {
                 selection: $browser.selectedIDs,
                 importBooks: { importer.isPresented = true },
                 removeBooks: { browser.removingIDs = $0 },
-                cleanUpBooks: { browser.cleanUp($0, in: allBooks) }
+                cleanUpBooks: { browser.cleanUp($0, in: allBooks) },
+                findDetails: { browser.findingDetailsIDs = $0 }
             )
             .safeAreaInset(edge: .top, spacing: 0) {
                 WatchedFolderPendingBar {
@@ -554,6 +559,7 @@ private enum LibrarySidebarSelection: Hashable {
     case recentlyRead
     case flagged
     case conflicts
+    case missingDetails
     case tag(String)
     case project(String)
     case category(BookCategory)
@@ -609,6 +615,8 @@ nonisolated struct LibrarySidebarSummary {
     /// Every distinct tag, most used first, with its search text.
     private let tagsByUse: [(tag: String, folded: String)]
     let conflictCount: Int
+    /// Records with a placeholder title or an unknown author.
+    let missingDetailsCount: Int
     /// How many records belong to each collection.
     let projectCounts: [String: Int]
 
@@ -618,16 +626,19 @@ nonisolated struct LibrarySidebarSummary {
         var tagUses: [String: Int] = [:]
         var projects: [String: Int] = [:]
         var conflicts = 0
+        var missingDetails = 0
         for book in books {
             for tag in Set(book.tags) { tagUses[tag, default: 0] += 1 }
             for project in book.research.projects.keys { projects[project, default: 0] += 1 }
             if book.conflictOf != nil { conflicts += 1 }
+            if MetadataRetrieval.needsTitleOrAuthor(book) { missingDetails += 1 }
         }
         // Plain comparison breaks ties; a localized one is too slow for this many tags.
         tagsByUse = tagUses
             .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             .map { ($0.key, BookSearchText.fold($0.key)) }
         conflictCount = conflicts
+        missingDetailsCount = missingDetails
         projectCounts = projects
     }
 
@@ -703,6 +714,11 @@ private struct LibrarySidebar: View {
                         .tag(LibrarySidebarSelection.recentlyRead)
                     Label("Flagged", systemImage: "flag.fill")
                         .tag(LibrarySidebarSelection.flagged)
+                    if summary.missingDetailsCount > 0 {
+                        Label("Missing Title or Author", systemImage: "questionmark.text.page")
+                            .badge(summary.missingDetailsCount)
+                            .tag(LibrarySidebarSelection.missingDetails)
+                    }
                     if summary.conflictCount > 0 {
                         Label("Sync Conflicts", systemImage: "arrow.triangle.merge")
                             .badge(summary.conflictCount)
@@ -973,6 +989,7 @@ private struct BookshelfContent: View {
     let importBooks: () -> Void
     var removeBooks: (Set<UUID>) -> Void = { _ in }
     var cleanUpBooks: (Set<UUID>) -> Void = { _ in }
+    var findDetails: (Set<UUID>) -> Void = { _ in }
     /// Where a ⇧-click range starts in the grid.
     /// Which list columns are shown and in what order; drag a header to reorder, and the
     /// choice is remembered between launches.
@@ -1154,6 +1171,8 @@ private struct BookshelfContent: View {
 
     @ViewBuilder
     private func selectionMenu(_ ids: Set<UUID>) -> some View {
+        Button(ids.count == 1 ? "Find Title and Author…" : "Find Titles and Authors for \(ids.count) Items…",
+               systemImage: "text.magnifyingglass") { findDetails(ids) }
         Button(ids.count == 1 ? "Clean Up Metadata by ISBN…" : "Clean Up Metadata by ISBN for \(ids.count) Books…",
                systemImage: "wand.and.stars") { cleanUpBooks(ids) }
         Divider()

@@ -125,17 +125,18 @@ enum BookMatcher {
         )
     }
 
-    private static func bestSearchMatch(title: String, author: String?) async -> (isbn: String, score: Double)? {
+    /// The closest Open Library work for a title, when it is close enough to trust.
+    static func bestSearchMatch(title: String, author: String?) async -> (isbn: String, author: String, score: Double)? {
         guard title.count >= 3, let candidates = try? await OpenLibraryService().search(title: title, author: author) else { return nil }
-        let scored = candidates.map { candidate -> (String, Double) in
+        let scored = candidates.map { candidate -> (String, String, Double) in
             let mainTitle = candidate.title.components(separatedBy: ":").first ?? candidate.title
             var score = max(TitleAnalysis.similarity(title, candidate.title), TitleAnalysis.similarity(title, mainTitle))
             if let author, !author.isEmpty {
                 score += TitleAnalysis.authorsOverlap(author, candidate.author) ? 0.1 : -0.25
             }
-            return (candidate.isbn, min(score, 1))
+            return (candidate.isbn, candidate.author, min(score, 1))
         }
-        guard let best = scored.max(by: { $0.1 < $1.1 }), best.1 >= searchThreshold else { return nil }
+        guard let best = scored.max(by: { $0.2 < $1.2 }), best.2 >= searchThreshold else { return nil }
         return best
     }
 

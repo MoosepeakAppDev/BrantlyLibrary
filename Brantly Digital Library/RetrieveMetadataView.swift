@@ -5,6 +5,9 @@ struct RetrieveMetadataView: View {
     @Environment(LibraryManager.self) private var library
     @Environment(\.dismiss) private var dismiss
     let books: [Book]
+    /// Looks only for a real title and author, from the file and a title search as well as from
+    /// identifiers, for records that still show import placeholders.
+    var findsTitleAndAuthor = false
     @State private var outcomes: [UUID: String] = [:]
     @State private var updated: [Book] = []
     @State private var done = 0
@@ -13,17 +16,24 @@ struct RetrieveMetadataView: View {
     @State private var task: Task<Void, Never>?
     @State private var doiText: String
 
-    init(books: [Book]) {
+    init(books: [Book], findsTitleAndAuthor: Bool = false) {
         self.books = books
+        self.findsTitleAndAuthor = findsTitleAndAuthor
         _doiText = State(initialValue: books.count == 1 ? books[0].research.doi : "")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Retrieve metadata").font(.title2.bold())
-            Text("Uses each source’s DOI, PubMed ID, arXiv ID or ISBN — or one found in its PDF — to fill empty fields. Fields you have already entered are never overwritten.")
-                .foregroundStyle(.secondary)
-            if books.count == 1 {
+            if findsTitleAndAuthor {
+                Text("Find titles and authors").font(.title2.bold())
+                Text("Looks for each item’s title and author in its identifiers, its file name, the details inside its file, and the text of its first pages, reading scanned pages with text recognition. Only placeholder titles and unknown authors are replaced.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Retrieve metadata").font(.title2.bold())
+                Text("Uses each source’s DOI, PubMed ID, arXiv ID or ISBN — or one found in its PDF — to fill empty fields. Fields you have already entered are never overwritten.")
+                    .foregroundStyle(.secondary)
+            }
+            if books.count == 1, !findsTitleAndAuthor {
                 HStack(spacing: 10) {
                     TextField("DOI, for example 10.1000/xyz123", text: $doiText)
                         .textFieldStyle(.roundedBorder)
@@ -54,7 +64,11 @@ struct RetrieveMetadataView: View {
                 Text(saved ? "Saved \(updated.count) updated record\(updated.count == 1 ? "" : "s")." : "").font(.callout)
                 Spacer()
                 if !running && done == 0 {
-                    Button(books.count == 1 ? "Use Saved Identifier or Scan PDF" : "Retrieve Metadata", action: start)
+                    if findsTitleAndAuthor {
+                        Button("Find Titles and Authors", action: start)
+                    } else {
+                        Button(books.count == 1 ? "Use Saved Identifier or Scan PDF" : "Retrieve Metadata", action: start)
+                    }
                 }
                 if running { Button("Stop") { task?.cancel() } }
                 Button(saved || done == books.count ? "Done" : "Cancel") { task?.cancel(); dismiss() }
@@ -66,6 +80,27 @@ struct RetrieveMetadataView: View {
         .onDisappear { task?.cancel() }
     }
 
+    /// Says which of the title and author were found; other fields may have been filled too.
+    private static func titleAndAuthorOutcome(_ original: Book, _ filled: Book) -> String {
+        switch (filled.title != original.title, filled.author != original.author) {
+        case (true, true): "Updated title and author"
+        case (true, false): "Updated title"
+        case (false, true): "Updated author"
+        case (false, false): "Other details only"
+        }
+    }
+
+    /// How many of `updated` have been handed to the library.
+    @State private var savedCount = 0
+
+    /// Saves records found since the last save, in one catalog write.
+    private func saveFound() {
+        guard updated.count > savedCount else { return }
+        library.updateBooks(Array(updated[savedCount...]))
+        library.flushPendingSave()
+        savedCount = updated.count
+    }
+
     private func start() {
         guard !running, done == 0 else { return }
         running = true
@@ -74,7 +109,9 @@ struct RetrieveMetadataView: View {
                 if Task.isCancelled { break }
                 do {
                     let filled: Book
-                    if books.count == 1, let doi = CrossrefService.normalizedDOI(doiText), book.id == books[0].id {
+                    if findsTitleAndAuthor {
+                        filled = try await MetadataRetrieval.findTitleAndAuthor(for: book)
+                    } else if books.count == 1, let doi = CrossrefService.normalizedDOI(doiText), book.id == books[0].id {
                         let online = try await MetadataRetrieval.lookup(.doi(doi))
                         var record = book
                         record.research.doi = doi
@@ -84,22 +121,24 @@ struct RetrieveMetadataView: View {
                     }
                     if filled != book {
                         updated.append(filled)
-                        outcomes[book.id] = "Updated"
+                        outcomes[book.id] = findsTitleAndAuthor ? Self.titleAndAuthorOutcome(book, filled) : "Updated"
                     } else {
                         outcomes[book.id] = "Already complete"
                     }
                 } catch {
-                    outcomes[book.id] = error.localizedDescription.hasPrefix("No record") ? "No identifier found" : "Lookup failed"
+                    if findsTitleAndAuthor {
+                        outcomes[book.id] = "Nothing found"
+                    } else {
+                        outcomes[book.id] = error.localizedDescription.hasPrefix("No record") ? "No identifier found" : "Lookup failed"
+                    }
                 }
                 done += 1
+                // Long runs save as they go, so stopping partway keeps what was found.
+                if updated.count - savedCount >= 25 { saveFound() }
             }
             running = false
-            // One catalog save for the whole batch.
-            if !updated.isEmpty {
-                library.updateBooks(updated)
-                library.flushPendingSave()
-                saved = library.errorMessage == nil
-            }
+            saveFound()
+            saved = savedCount > 0 && library.errorMessage == nil
         }
     }
 }

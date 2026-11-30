@@ -31,6 +31,8 @@ final class LibraryBrowserState {
     /// Several books awaiting confirmation before removal.
     var removingIDs: Set<UUID>?
     var cleanupRequest: BookCleanupRequest?
+    /// Books to look up a real title and author for.
+    var findingDetailsIDs: Set<UUID>?
 
     /// Opens the cleanup tool for the books among `ids`; articles and other works use DOIs instead.
     func cleanUp(_ ids: Set<UUID>, in books: [Book]) {

@@ -243,6 +243,27 @@ enum BookMetadataService {
         return result
     }
 
+    /// The text set in the largest type on a PDF's first page with text, which for articles and
+    /// reports is usually the title. Only a guess: confirm it against a catalog before using it.
+    nonisolated static func headingText(at url: URL) -> String? {
+        guard let document = PDFDocument(url: url), !document.isLocked else { return nil }
+        for index in 0..<min(document.pageCount, 2) {
+            guard let text = document.page(at: index)?.attributedString, text.length > 0 else { continue }
+            var runs: [(size: CGFloat, text: String)] = []
+            text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+                guard let font = value as? PlatformFont else { return }
+                runs.append((font.pointSize, text.attributedSubstring(from: range).string))
+            }
+            // Only runs that contain words compete; large page numbers or drop caps do not.
+            let wordy = runs.filter { $0.text.filter(\.isLetter).count >= 3 }
+            guard let largest = wordy.map(\.size).max() else { continue }
+            let heading = runs.filter { abs($0.size - largest) < 0.5 }.map(\.text).joined(separator: " ")
+                .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+            if heading.count >= 8, heading.count <= 300, heading.split(separator: " ").count >= 2 { return heading }
+        }
+        return nil
+    }
+
     nonisolated static func recognizeText(in image: CGImage) throws -> String {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
