@@ -14,8 +14,13 @@ struct MultipleSelectionPanel: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(books.count) items selected").font(.title2.bold())
-                Text("⌘-click to add or remove items, ⇧-click to select a range.")
+                #if os(macOS)
+                Text("⌘-click to add or remove items, ⇧-click to select a range, or press ⌘A to select all.")
                     .foregroundStyle(.secondary)
+                #else
+                Text("Tap Select above the shelf, then tap items to add or remove them.")
+                    .foregroundStyle(.secondary)
+                #endif
             }
 
             List(books.prefix(200)) { book in

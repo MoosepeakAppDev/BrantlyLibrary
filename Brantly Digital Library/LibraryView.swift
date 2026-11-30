@@ -974,6 +974,13 @@ private struct BookshelfContent: View {
     /// choice is remembered between launches.
     @AppStorage("libraryTableColumns") private var columnCustomization: TableColumnCustomization<Book>
     @State private var anchorID: UUID?
+    /// On iPad, taps add and remove books from the selection instead of choosing one book,
+    /// since there are no ⌘ and ⇧ keys to click with.
+    @State private var isSelecting = false
+    #if os(macOS)
+    /// Lets ⌘A select every shown book once the grid has been clicked.
+    @FocusState private var gridFocused: Bool
+    #endif
 
     /// Table headers and the Sort By menu share one sort state.
     private var sortOrder: Binding<[BookColumnComparator]> {
@@ -993,7 +1000,9 @@ private struct BookshelfContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            BookshelfHeader(count: books.count, sort: $sort, ascending: $ascending, grid: $grid)
+            BookshelfHeader(count: books.count, sort: $sort, ascending: $ascending, grid: $grid,
+                            isSelecting: $isSelecting, allSelected: !books.isEmpty && selection.count >= books.count && books.allSatisfy { selection.contains($0.id) },
+                            selectAll: selectAll, deselectAll: { selection = [] })
                 .padding(.horizontal, paneEdgeInset)
             if isImporting {
                 ProgressView("Importing books…", value: importProgress)
@@ -1040,6 +1049,12 @@ private struct BookshelfContent: View {
                     .padding(.bottom, 16)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if os(macOS)
+                .focusable()
+                .focusEffectDisabled()
+                .focused($gridFocused)
+                .onCommand(#selector(NSText.selectAll(_:)), perform: selectAll)
+                #endif
             } else {
                 Table(books, selection: $selection, sortOrder: sortOrder, columnCustomization: $columnCustomization) {
                     TableColumn("Name", sortUsing: BookColumnComparator(.name)) { book in
@@ -1091,6 +1106,10 @@ private struct BookshelfContent: View {
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     if !ids.isEmpty { selectionMenu(ids) }
                 }
+                #if os(iOS)
+                // iPadOS tables choose several rows only in edit mode, which shows checkmarks.
+                .environment(\.editMode, .constant(isSelecting ? .active : .inactive))
+                #endif
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -1106,9 +1125,10 @@ private struct BookshelfContent: View {
         #if os(macOS)
         let flags = NSEvent.modifierFlags
         let toggles = flags.contains(.command), extends = flags.contains(.shift)
+        gridFocused = true
         #else
-        // iPadOS has no global modifier state, so a tap always selects one book.
-        let toggles = false, extends = false
+        // iPadOS has no global modifier state; Select mode makes taps add and remove books.
+        let toggles = isSelecting, extends = false
         #endif
         if toggles {
             if selection.contains(book.id) { selection.remove(book.id) } else { selection.insert(book.id) }
@@ -1121,6 +1141,11 @@ private struct BookshelfContent: View {
             selection = [book.id]
             anchorID = book.id
         }
+    }
+
+    /// Selects every book the shelf shows, leaving out books hidden by filters or search.
+    private func selectAll() {
+        selection = Set(books.map(\.id))
     }
 
     @ViewBuilder
@@ -1138,6 +1163,10 @@ private struct BookshelfHeader: View {
     @Binding var sort: BookSortKey
     @Binding var ascending: Bool
     @Binding var grid: Bool
+    @Binding var isSelecting: Bool
+    let allSelected: Bool
+    let selectAll: () -> Void
+    let deselectAll: () -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1196,6 +1225,18 @@ private struct BookshelfHeader: View {
             }
             .labelStyle(.iconOnly)
             .help(grid ? "Show list" : "Show grid")
+            #if os(iOS)
+            if isSelecting {
+                Button(allSelected ? "Deselect All" : "Select All") {
+                    if allSelected { deselectAll() } else { selectAll() }
+                }
+                Button("Done") { isSelecting = false }
+                    .bold()
+            } else {
+                Button("Select") { isSelecting = true }
+                    .disabled(count == 0)
+            }
+            #endif
         }
     }
 }
