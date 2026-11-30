@@ -122,3 +122,44 @@ struct BookSortingTests {
         #expect(count("b") == 2 && computed == 3)
     }
 }
+
+@Suite("Library sidebar summary")
+struct LibrarySidebarSummaryTests {
+    private func book(tags: [String] = [], projects: [String] = [], conflict: Bool = false) -> Book {
+        var book = Book(title: "T", author: "A", format: .pdf, filePath: "", fileSize: 0, addedDate: Date(timeIntervalSince1970: 0))
+        book.tags = tags
+        for project in projects { book.research.projects[project] = .inbox }
+        if conflict { book.conflictOf = UUID() }
+        return book
+    }
+
+    @Test func countsConflictsCollectionsAndDistinctTags() {
+        let summary = LibrarySidebarSummary([
+            book(tags: ["History", "History"], projects: ["Thesis"]),
+            book(tags: ["history", "Fiction"], projects: ["Thesis", "Course"], conflict: true),
+            book()
+        ])
+        #expect(summary.conflictCount == 1)
+        #expect(summary.projectCounts == ["Thesis": 2, "Course": 1])
+        #expect(summary.tagCount == 3)
+    }
+
+    @Test func listsOnlyTheMostUsedTagsAlphabetically() {
+        let limit = LibrarySidebarSummary.shownTagLimit
+        // "Common" is on every record; each "rare" tag is on one record.
+        let books = (0..<(limit + 10)).map { book(tags: ["Common", "rare \($0)"]) }
+        let shown = LibrarySidebarSummary(books).tags(matching: "")
+        #expect(shown.count == limit)
+        #expect(shown.contains("Common"))
+        #expect(shown == shown.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+    }
+
+    @Test func searchFindsTagsBeyondTheMostUsed() {
+        let limit = LibrarySidebarSummary.shownTagLimit
+        var books = (0..<limit).map { book(tags: ["popular \($0)", "popular \($0)b"]) } + (0..<limit).map { book(tags: ["popular \($0)"]) }
+        books.append(book(tags: ["Ćeská literatura"]))
+        let summary = LibrarySidebarSummary(books)
+        #expect(!summary.tags(matching: "").contains("Ćeská literatura"))
+        #expect(summary.tags(matching: " ceska ") == ["Ćeská literatura"])
+    }
+}

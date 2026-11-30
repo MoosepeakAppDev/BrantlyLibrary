@@ -571,6 +571,49 @@ private enum LibrarySidebarSelection: Hashable {
     }
 }
 
+/// The tags and counts the sidebar shows, gathered in one pass over the records. A large
+/// library can hold tens of thousands of distinct tags, such as subject headings from imported
+/// EPUBs, so the sidebar lists only some of them at a time.
+nonisolated struct LibrarySidebarSummary {
+    /// How many tags the sidebar lists at once.
+    static let shownTagLimit = 30
+
+    /// Every distinct tag, most used first, with its search text.
+    private let tagsByUse: [(tag: String, folded: String)]
+    let conflictCount: Int
+    /// How many records belong to each collection.
+    let projectCounts: [String: Int]
+
+    var tagCount: Int { tagsByUse.count }
+
+    init(_ books: [Book]) {
+        var tagUses: [String: Int] = [:]
+        var projects: [String: Int] = [:]
+        var conflicts = 0
+        for book in books {
+            for tag in Set(book.tags) { tagUses[tag, default: 0] += 1 }
+            for project in book.research.projects.keys { projects[project, default: 0] += 1 }
+            if book.conflictOf != nil { conflicts += 1 }
+        }
+        // Plain comparison breaks ties; a localized one is too slow for this many tags.
+        tagsByUse = tagUses
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .map { ($0.key, BookSearchText.fold($0.key)) }
+        conflictCount = conflicts
+        projectCounts = projects
+    }
+
+    /// The most used tags, or with a query, the most used tags that contain it, in
+    /// alphabetical order.
+    func tags(matching query: String) -> [String] {
+        let needle = BookSearchText.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        let matches: [String] = needle.isEmpty
+            ? tagsByUse.prefix(Self.shownTagLimit).map(\.tag)
+            : Array(tagsByUse.lazy.filter { $0.folded.contains(needle) }.prefix(Self.shownTagLimit).map(\.tag))
+        return matches.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+}
+
 private struct LibrarySidebar: View {
     @Environment(LibraryManager.self) private var library
     let books: [Book]
@@ -586,9 +629,19 @@ private struct LibrarySidebar: View {
     @State private var collectionToRename: String?
     @State private var collectionToDelete: String?
     @State private var renamedCollection = ""
+    @State private var tagQuery = ""
+    /// Tags and counts are worked out once per library change, not every time the sidebar redraws.
+    @State private var summaryMemo = ViewMemo<BookArrayIdentity, LibrarySidebarSummary>()
 
-    private var tags: [String] {
-        Array(Set(books.flatMap(\.tags))).sorted()
+    private var summary: LibrarySidebarSummary {
+        summaryMemo.value(for: BookArrayIdentity(books: books)) { LibrarySidebarSummary(books) }
+    }
+
+    /// The tags to list: the most used, or those matching the search, plus the selected tag.
+    private var shownTags: [String] {
+        var shown = summary.tags(matching: tagQuery)
+        if case .tag(let selected) = selection, !shown.contains(selected) { shown.insert(selected, at: 0) }
+        return shown
     }
 
     #if os(macOS)
@@ -622,19 +675,31 @@ private struct LibrarySidebar: View {
                         .tag(LibrarySidebarSelection.recentlyRead)
                     Label("Flagged", systemImage: "flag.fill")
                         .tag(LibrarySidebarSelection.flagged)
-                    if books.contains(where: { $0.conflictOf != nil }) {
+                    if summary.conflictCount > 0 {
                         Label("Sync Conflicts", systemImage: "arrow.triangle.merge")
-                            .badge(books.filter { $0.conflictOf != nil }.count)
+                            .badge(summary.conflictCount)
                             .tag(LibrarySidebarSelection.conflicts)
                     }
 
                     DisclosureGroup {
-                        if tags.isEmpty {
+                        if summary.tagCount == 0 {
                             Text("No tags yet").foregroundStyle(.secondary)
                         } else {
-                            ForEach(tags, id: \.self) { tag in
+                            if summary.tagCount > LibrarySidebarSummary.shownTagLimit {
+                                TextField("Find a tag", text: $tagQuery)
+                                    .textFieldStyle(.roundedBorder)
+                                    .autocorrectionDisabled()
+                            }
+                            ForEach(shownTags, id: \.self) { tag in
                                 Label(tag, systemImage: "tag")
                                     .tag(LibrarySidebarSelection.tag(tag))
+                            }
+                            if summary.tagCount > LibrarySidebarSummary.shownTagLimit {
+                                Text(tagQuery.isEmpty
+                                     ? "Showing the \(LibrarySidebarSummary.shownTagLimit) most used of \(summary.tagCount) tags."
+                                     : "Showing up to \(LibrarySidebarSummary.shownTagLimit) matching tags.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     } label: {
@@ -644,7 +709,7 @@ private struct LibrarySidebar: View {
                     DisclosureGroup {
                         ForEach(projectNames, id: \.self) { project in
                             Label(project, systemImage: "folder.fill")
-                                .badge(books.count { $0.research.projects[project] != nil })
+                                .badge(summary.projectCounts[project] ?? 0)
                                 .tag(LibrarySidebarSelection.project(project))
                                 .dropDestination(for: String.self) { identifiers, _ in
                                     let ids = Set(identifiers.compactMap(UUID.init(uuidString:)))
