@@ -27,6 +27,8 @@ final class PDFReaderSession {
     var errorMessage: String?
     var entries: [ReaderEntry] = []
     private var url: URL?
+    private var bookID: UUID?
+    private var annotationStore: ReaderAnnotationStore?
     private var fingerprint: SHA256.Digest?
     private var savedData: Data?
     private var undoHistory: [Data] = []
@@ -211,7 +213,7 @@ final class PDFReaderSession {
     }
 
     /// Downloads the book first when it is only in the cloud, then opens it.
-    func open(_ book: Book) async {
+    func open(_ book: Book, libraryDirectory: URL? = nil) async {
         guard url == nil else { return }
         let fileURL = URL(fileURLWithPath: book.filePath)
         isDownloading = true
@@ -221,16 +223,18 @@ final class PDFReaderSession {
             errorMessage = "This PDF could not be downloaded: \(error.localizedDescription)"
             return
         }
-        load(book)
+        load(book, libraryDirectory: libraryDirectory)
     }
 
-    func load(_ book: Book) {
+    func load(_ book: Book, libraryDirectory: URL? = nil) {
         guard url == nil else { return }
         let fileURL = URL(fileURLWithPath: book.filePath)
         guard let bytes = try? Data(contentsOf: fileURL), let document = ReadingPaperPageProvider.document(data: bytes), !document.isLocked else {
             errorMessage = "This PDF could not be opened. It may be damaged or password protected."
             return
         }
+        bookID = book.id
+        if let libraryDirectory { annotationStore = ReaderAnnotationStore(libraryDirectory: libraryDirectory) }
         fingerprint = SHA256.hash(data: bytes)
         savedData = bytes
         undoHistory = []
@@ -292,6 +296,8 @@ final class PDFReaderSession {
                 annotation.color = style == .highlight ? color.withAlphaComponent(0.5) : color
                 annotation.contents = line.string
                 annotation.userName = "Brantly"
+                annotation.setValue(UUID().uuidString, forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyID"))
+                annotation.setValue(Date().timeIntervalSince1970, forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyCreated"))
                 page.addAnnotation(annotation)
                 additions.append((page, annotation))
             }
@@ -305,6 +311,8 @@ final class PDFReaderSession {
         let annotation = PDFAnnotation(bounds: CGRect(x: bounds.minX + 20, y: bounds.maxY - 44, width: 24, height: 24), forType: .text, withProperties: nil)
         annotation.contents = text
         annotation.userName = "Brantly"
+        annotation.setValue(UUID().uuidString, forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyID"))
+        annotation.setValue(Date().timeIntervalSince1970, forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyCreated"))
         annotation.color = .systemTeal
         page.addAnnotation(annotation)
         return save([(page, annotation)])
@@ -362,6 +370,33 @@ final class PDFReaderSession {
             }
         }
         entries = result
+        persistPDFAnnotationIndex(result)
+    }
+
+    private func persistPDFAnnotationIndex(_ entries: [ReaderEntry]) {
+        guard let annotationStore, let bookID else { return }
+        let records = entries.map { entry in
+            let annotation = entry.annotation
+            let identifier = (annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyID")) as? String)
+                .flatMap(UUID.init(uuidString:)) ?? UUID()
+            let timestamp = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyCreated")) as? TimeInterval
+            let created = timestamp.map(Date.init(timeIntervalSince1970:)) ?? Date()
+            return ReaderAnnotation(
+                id: identifier,
+                bookID: bookID,
+                pageIndex: entry.page,
+                quote: annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "BrantlyQuote")) as? String ?? entry.text,
+                note: entry.comment,
+                created: created,
+                style: entry.annotationType.lowercased(),
+                tags: entry.tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            )
+        }
+        do {
+            try annotationStore.save(records, bookID: bookID, replacing: .pdf)
+        } catch {
+            errorMessage = "The PDF was saved, but its searchable annotation index could not be updated: \(error.localizedDescription)"
+        }
     }
 
     func undoMarkup() {
@@ -739,7 +774,7 @@ struct ReaderView: View {
             if focused { chromeActivity += 1 }
         }
         .sheet(item: $editingAnnotation) { AnnotationEditor(session: session, entry: $0) }
-        .task { if book.format == .pdf { await session.open(book) } }
+        .task { if book.format == .pdf { await session.open(book, libraryDirectory: library.directory) } }
         .onChange(of: paper) { session.refreshPaper() }
         .alert("PDF reader", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
             Button("OK") { session.errorMessage = nil }

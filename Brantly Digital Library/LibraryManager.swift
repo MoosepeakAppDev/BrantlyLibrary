@@ -1,6 +1,8 @@
 import Foundation
+import ImageIO
 import Observation
 import OSLog
+import UniformTypeIdentifiers
 
 nonisolated enum LibraryStorageError: LocalizedError {
     case changed, invalidPath, destinationNotEmpty, unavailable, libraryExists
@@ -32,7 +34,26 @@ final class LibraryManager {
     /// Recently shown covers, so scrolling back does not read them from disk again.
     @ObservationIgnored private let coverCache: NSCache<NSString, NSData> = {
         let cache = NSCache<NSString, NSData>()
-        cache.countLimit = 400
+        #if os(iOS)
+        cache.countLimit = 80
+        cache.totalCostLimit = 24 * 1_024 * 1_024
+        #else
+        cache.countLimit = 200
+        cache.totalCostLimit = 64 * 1_024 * 1_024
+        #endif
+        return cache
+    }()
+    /// Downsampled shelf images are cached separately so a grid never retains hundreds of
+    /// full-resolution covers, particularly under iPad memory pressure.
+    @ObservationIgnored private let coverThumbnailCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        #if os(iOS)
+        cache.countLimit = 120
+        cache.totalCostLimit = 32 * 1_024 * 1_024
+        #else
+        cache.countLimit = 300
+        cache.totalCostLimit = 96 * 1_024 * 1_024
+        #endif
         return cache
     }()
     /// Whether the catalog as loaded has already been copied to History in this session.
@@ -210,14 +231,40 @@ final class LibraryManager {
         let url = Self.coverURL(for: book.id, in: directory)
         if let cached = coverCache.object(forKey: url.path as NSString) { return cached as Data }
         let data = await Task.detached(priority: .userInitiated) { () -> Data? in
-            guard CloudFile.isLocal(url) else {
-                CloudFile.requestDownload(url)
-                return nil
-            }
+            if !CloudFile.isLocal(url) { try? await CloudFile.ensureLocal(url) }
             return try? Data(contentsOf: url)
         }.value
-        if let data { coverCache.setObject(data as NSData, forKey: url.path as NSString) }
+        if let data { coverCache.setObject(data as NSData, forKey: url.path as NSString, cost: data.count) }
         return data
+    }
+
+    /// A cloud-aware, downsampled cover suitable for shelves and cards.
+    func coverThumbnailData(for book: Book, maxPixelSize: Int = 480) async -> Data? {
+        let url = Self.coverURL(for: book.id, in: directory)
+        let key = "\(url.path)#\(maxPixelSize)#\(coverRevision)#\(book.coverData?.hashValue ?? 0)" as NSString
+        if let cached = coverThumbnailCache.object(forKey: key) { return cached as Data }
+        guard let source = await coverData(for: book) else { return nil }
+        let thumbnail = await Task.detached(priority: .utility) {
+            Self.downsampledImageData(source, maxPixelSize: maxPixelSize)
+        }.value ?? source
+        coverThumbnailCache.setObject(thumbnail as NSData, forKey: key, cost: thumbnail.count)
+        return thumbnail
+    }
+
+    nonisolated private static func downsampledImageData(_ data: Data, maxPixelSize: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+              ] as CFDictionary) else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output, UTType.jpeg.identifier as CFString, 1, nil
+        ) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.84] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
     }
 
     /// Changes whenever covers are written, so views showing a replaced cover read it again.
@@ -362,7 +409,7 @@ final class LibraryManager {
                 try cover.data.write(to: cover.url, options: .atomic)
                 written.append(cover.url)
             }
-            coverCache.setObject(cover.data as NSData, forKey: cover.url.path as NSString)
+            coverCache.setObject(cover.data as NSData, forKey: cover.url.path as NSString, cost: cover.data.count)
         }
         if !written.isEmpty { coverRevision += 1 }
         return written

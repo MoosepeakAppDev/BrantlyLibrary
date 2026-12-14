@@ -246,7 +246,8 @@ struct ResearchWorkspaceView: View {
                 evidence
             } else if mode == "Search everything" {
                 ResearchSearchView(books: projectBooks, scopeName: project.isEmpty ? "the whole library" : "“\(project)”",
-                                   open: { open(file: $0.bookID, page: $0.page) },
+                                   libraryDirectory: library.directory,
+                                   open: { open(file: $0.bookID, page: $0.page, chapterIndex: $0.chapterIndex) },
                                    addToNotebook: project.isEmpty ? nil : { library.addToNotebook([$0], collection: project) })
             } else {
                 ResearchNotebookView(collection: project, books: projectBooks) { open(file: $0.bookID, page: $0.page) }
@@ -502,9 +503,15 @@ struct ResearchWorkspaceView: View {
     }
 
     /// Opens the file a passage came from, which may be an alternate version.
-    private func open(file id: UUID, page: Int?) {
+    private func open(file id: UUID, page: Int?, chapterIndex: Int? = nil) {
         let allFiles = library.books.flatMap { book in [book] + book.alternateDocuments.map { $0.book(relativeTo: book) } }
-        if let book = allFiles.first(where: { $0.id == id }) { open(book, page: page) }
+        if let book = allFiles.first(where: { $0.id == id }) {
+            if let chapterIndex {
+                UserDefaults.standard.set(chapterIndex, forKey: "epub.position.chapter.\(book.id.uuidString)")
+                UserDefaults.standard.set(0, forKey: "epub.position.scroll.\(book.id.uuidString)")
+            }
+            open(book, page: page)
+        }
     }
 }
 
@@ -553,10 +560,14 @@ struct ResearchCover: View {
         .frame(height: height).frame(maxWidth: .infinity)
         .accessibilityLabel("Open \(book.title)")
         .task(id: library.coverKey(for: book)) {
-            image = await library.coverData(for: book).flatMap(PlatformImage.init(data:))
+            image = await library.coverThumbnailData(for: book).flatMap(PlatformImage.init(data:))
             if image == nil, book.hasFile, book.format == .pdf {
-                image = PDFDocument(url: URL(fileURLWithPath: book.filePath))?.page(at: 0)?
-                    .thumbnail(of: CGSize(width: 220, height: 290), for: .cropBox)
+                let url = URL(fileURLWithPath: book.filePath)
+                image = await Task.detached(priority: .utility) {
+                    guard CloudFile.isLocal(url) else { return nil }
+                    return PDFDocument(url: url)?.page(at: 0)?
+                        .thumbnail(of: CGSize(width: 220, height: 290), for: .cropBox)
+                }.value
             }
         }
     }

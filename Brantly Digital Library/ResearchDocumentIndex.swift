@@ -3,10 +3,11 @@ import PDFKit
 import Vision
 import CryptoKit
 
-enum PassageSource: String, Sendable, Codable {
-    case text = "Full text", annotation = "Annotation", note = "Research note"
+nonisolated enum PassageSource: String, Sendable, Codable {
+    case metadata = "Library record", text = "Full text", annotation = "Annotation", note = "Research note"
     var symbol: String {
         switch self {
+        case .metadata: "books.vertical"
         case .text: "doc.text.magnifyingglass"
         case .annotation: "highlighter"
         case .note: "note.text"
@@ -14,13 +15,14 @@ enum PassageSource: String, Sendable, Codable {
     }
 }
 
-struct ResearchPassage: Identifiable, Sendable {
+nonisolated struct ResearchPassage: Identifiable, Sendable {
     let id = UUID()
     /// The file containing the passage; may be an alternate version of `primaryID`.
     let bookID: UUID
     let primaryID: UUID
     let title: String
     let page: Int?
+    let chapterIndex: Int?
     let pageLabel: String
     let source: PassageSource
     /// Highlighted or matched text from the document.
@@ -28,6 +30,26 @@ struct ResearchPassage: Identifiable, Sendable {
     /// Annotation comment, tags, or the research-note field name.
     let comment: String
     let citation: String
+
+    init(bookID: UUID, primaryID: UUID, title: String, page: Int?, chapterIndex: Int? = nil,
+         pageLabel: String, source: PassageSource, quote: String, comment: String, citation: String) {
+        self.bookID = bookID
+        self.primaryID = primaryID
+        self.title = title
+        self.page = page
+        self.chapterIndex = chapterIndex
+        self.pageLabel = pageLabel
+        self.source = source
+        self.quote = quote
+        self.comment = comment
+        self.citation = citation
+    }
+
+    init(bookID: UUID, primaryID: UUID, title: String, page: Int?, pageLabel: String,
+         source: PassageSource, quote: String, comment: String, citation: String) {
+        self.init(bookID: bookID, primaryID: primaryID, title: title, page: page, chapterIndex: nil,
+                  pageLabel: pageLabel, source: source, quote: quote, comment: comment, citation: citation)
+    }
 
     var text: String { [quote, comment].filter { !$0.isEmpty }.joined(separator: "\n") }
 }
@@ -37,7 +59,8 @@ nonisolated struct SearchScope: OptionSet, Sendable {
     static let fullText = SearchScope(rawValue: 1)
     static let annotations = SearchScope(rawValue: 2)
     static let notes = SearchScope(rawValue: 4)
-    static let everything: SearchScope = [.fullText, .annotations, .notes]
+    static let metadata = SearchScope(rawValue: 8)
+    static let everything: SearchScope = [.metadata, .fullText, .annotations, .notes]
 }
 
 actor ResearchDocumentIndex {
@@ -47,20 +70,58 @@ actor ResearchDocumentIndex {
 
     /// Searches primary sources and their alternate versions. An empty query returns every
     /// annotation and note, which the notebook uses to gather a project's highlights.
-    func scan(_ books: [Book], query: String, scope: SearchScope, ocr: Bool,
+    func scan(_ books: [Book], query: String, scope: SearchScope, ocr: Bool, libraryDirectory: URL? = nil,
               progress: @MainActor @Sendable (Int, Int) -> Void = { _, _ in }) async throws -> [ResearchPassage] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var results: [ResearchPassage] = []
         for (position, primary) in books.enumerated() {
             try Task.checkCancellation()
             await progress(position + 1, books.count)
+            if scope.contains(.metadata), !query.isEmpty { results += metadataHits(primary, query: query) }
             if scope.contains(.notes) { results += noteHits(primary, query: query) }
+            if scope.contains(.annotations), let libraryDirectory {
+                results += await storedAnnotationHits(primary, query: query, libraryDirectory: libraryDirectory)
+            }
             guard scope.contains(.annotations) || (scope.contains(.fullText) && !query.isEmpty) else { continue }
             for file in [primary] + primary.alternateDocuments.map({ $0.book(relativeTo: primary) }) {
                 results += try await fileHits(file, primary: primary, query: query, scope: scope, ocr: ocr)
             }
         }
         return results
+    }
+
+    private func metadataHits(_ book: Book, query: String) -> [ResearchPassage] {
+        let fields = [book.title, book.author, book.publicationDateText ?? "", book.research.container,
+                      book.research.doi, book.isbn ?? "", book.category.rawValue, book.genre?.rawValue ?? ""] + book.tags
+        guard fields.contains(where: { $0.localizedStandardContains(query) }) else { return [] }
+        let summary = [book.author, book.research.container, book.publicationDateText ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        return [ResearchPassage(bookID: book.id, primaryID: book.id, title: book.title, page: nil,
+                                chapterIndex: nil, pageLabel: "", source: .metadata, quote: summary,
+                                comment: book.tags.joined(separator: ", "), citation: citation(book, quote: summary, label: ""))]
+    }
+
+    private func storedAnnotationHits(_ book: Book, query: String, libraryDirectory: URL) async -> [ResearchPassage] {
+        let annotations = await MainActor.run {
+            (try? ReaderAnnotationStore(libraryDirectory: libraryDirectory).load(bookID: book.id)) ?? []
+        }
+        let chapterIndices: [String: Int]
+        if book.format == .epub, let chapters = try? EPUBArchiveLoader.load(url: URL(fileURLWithPath: book.filePath), bookID: book.id) {
+            chapterIndices = Dictionary(uniqueKeysWithValues: chapters.enumerated().map { ($0.element.id, $0.offset) })
+        } else {
+            chapterIndices = [:]
+        }
+        return annotations.compactMap { annotation in
+            // PDF annotations are read directly from the document below; the shared copy is a mirror.
+            guard annotation.format == .epub else { return nil }
+            let comment = ([annotation.note] + (annotation.tags.isEmpty ? [] : ["Tags: " + annotation.tags.joined(separator: ", ")]))
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+            guard query.isEmpty || (annotation.quote + "\n" + comment).localizedStandardContains(query) else { return nil }
+            return ResearchPassage(bookID: book.id, primaryID: book.id, title: book.title, page: nil,
+                                   chapterIndex: chapterIndices[annotation.chapterID], pageLabel: annotation.chapterTitle, source: .annotation,
+                                   quote: annotation.quote, comment: comment,
+                                   citation: citation(book, quote: annotation.quote, label: annotation.chapterTitle))
+        }
     }
 
     private func citation(_ book: Book, quote: String, label: String) -> String {
@@ -78,7 +139,7 @@ actor ResearchDocumentIndex {
                       ("Limitations", r.limitations), ("Interpretation", r.interpretation)]
         return fields.compactMap { name, value in
             guard !value.isEmpty, query.isEmpty || value.localizedStandardContains(query) else { return nil }
-            return ResearchPassage(bookID: book.id, primaryID: book.id, title: book.title, page: nil, pageLabel: "",
+            return ResearchPassage(bookID: book.id, primaryID: book.id, title: book.title, page: nil, chapterIndex: nil, pageLabel: "",
                                    source: .note, quote: value, comment: name,
                                    citation: citation(book, quote: value, label: ""))
         }
@@ -86,12 +147,23 @@ actor ResearchDocumentIndex {
 
     private func fileHits(_ file: Book, primary: Book, query: String, scope: SearchScope, ocr: Bool) async throws -> [ResearchPassage] {
         let url = URL(fileURLWithPath: file.filePath)
-        guard file.hasFile, file.format == .pdf, let pdf = PDFDocument(url: url) else { return [] }
+        guard file.hasFile else { return [] }
+        if file.format == .epub, scope.contains(.fullText), !query.isEmpty {
+            let chapters = try EPUBArchiveLoader.load(url: url, bookID: file.id)
+            return chapters.enumerated().flatMap { index, chapter in
+                Self.snippets(in: chapter.searchableText, matching: query).map { snippet in
+                    ResearchPassage(bookID: file.id, primaryID: primary.id, title: file.title, page: nil,
+                                    chapterIndex: index, pageLabel: chapter.title, source: .text, quote: snippet,
+                                    comment: "", citation: citation(primary, quote: snippet, label: chapter.title))
+                }
+            }
+        }
+        guard file.format == .pdf, let pdf = PDFDocument(url: url) else { return [] }
         var cache = scope.contains(.fullText) && ocr ? loadOCR(for: file, pageCount: pdf.pageCount) : nil
         let cacheCount = cache?.pages.count ?? 0
         var results: [ResearchPassage] = []
         func passage(_ source: PassageSource, quote: String, comment: String, page: Int, label: String) -> ResearchPassage {
-            ResearchPassage(bookID: file.id, primaryID: primary.id, title: file.title, page: page, pageLabel: label,
+            ResearchPassage(bookID: file.id, primaryID: primary.id, title: file.title, page: page, chapterIndex: nil, pageLabel: label,
                             source: source, quote: quote, comment: comment,
                             citation: citation(primary, quote: quote, label: label))
         }

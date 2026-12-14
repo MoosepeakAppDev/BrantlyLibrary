@@ -148,6 +148,38 @@ struct DuplicateTests {
 
 @Suite("Document search")
 struct DocumentIndexTests {
+    @Test func searchesCatalogMetadata() async throws {
+        var book = Book(title: "The Rift", author: "Walter Jon Williams", format: .epub,
+                        filePath: "/tmp/missing.epub", fileSize: 0, addedDate: Date())
+        book.tags = ["Earthquakes"]
+
+        let hits = try await ResearchDocumentIndex().scan(
+            [book], query: "earthquakes", scope: .metadata, ocr: false
+        )
+
+        #expect(hits.count == 1)
+        #expect(hits.first?.source == .metadata)
+        #expect(hits.first?.bookID == book.id)
+    }
+
+    @Test @MainActor func searchesStoredEPUBAnnotations() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = Book(title: "Annotated", author: "Reader", format: .epub,
+                        filePath: "/tmp/missing.epub", fileSize: 0, addedDate: Date())
+        let annotation = ReaderAnnotation(bookID: book.id, chapterID: "chapter-1", chapterTitle: "Opening",
+                                          quote: "A fault line shifted", note: "Important evidence")
+        try ReaderAnnotationStore(libraryDirectory: root).save([annotation], bookID: book.id)
+
+        let hits = try await ResearchDocumentIndex().scan(
+            [book], query: "evidence", scope: .annotations, ocr: false, libraryDirectory: root
+        )
+
+        #expect(hits.count == 1)
+        #expect(hits.first?.source == .annotation)
+        #expect(hits.first?.pageLabel == "Opening")
+    }
+
     @Test func multiLineHighlightsAreRejoinedAndNotesKept() throws {
         let document = PDFDocument()
         document.insert(PDFPage(), at: 0)

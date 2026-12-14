@@ -29,18 +29,41 @@ enum EPUBLoadError: LocalizedError {
     }
 }
 
-struct EPUBAnnotation: Identifiable, Codable, Hashable {
-    let id: UUID
-    let chapterID: String
-    let chapterTitle: String
-    let quote: String
-    var note: String
-    let created: Date
-    /// "highlight" or "underline"; annotations saved before underlining existed have none.
-    var style: String? = nil
+/// What selecting text does in the EPUB reader.
+
+enum EPUBAnnotationColor: String, CaseIterable, Identifiable {
+    case yellow = "#FFD84D"
+    case green = "#82D99A"
+    case blue = "#7DB7FF"
+    case pink = "#FF9EC4"
+    case purple = "#C5A3FF"
+
+    var id: Self { self }
+
+    var name: LocalizedStringResource {
+        switch self {
+        case .yellow: "Yellow"
+        case .green: "Green"
+        case .blue: "Blue"
+        case .pink: "Pink"
+        case .purple: "Purple"
+        }
+    }
+
+    var color: Color { Color(hex: rawValue) }
 }
 
-/// What selecting text does in the EPUB reader.
+private extension Color {
+    init(hex: String) {
+        let value = UInt64(hex.dropFirst(), radix: 16) ?? 0
+        self.init(
+            red: Double((value >> 16) & 0xff) / 255,
+            green: Double((value >> 8) & 0xff) / 255,
+            blue: Double(value & 0xff) / 255
+        )
+    }
+}
+
 enum EPUBMarkupTool: String, CaseIterable, Identifiable {
     case off = "Select", highlight = "Highlight", underline = "Underline"
     var id: Self { self }
@@ -58,8 +81,7 @@ enum EPUBMarkupTool: String, CaseIterable, Identifiable {
 struct EPUBArchiveLoader {
     nonisolated static func load(url: URL, bookID: UUID) throws -> [EPUBChapter] {
         let archive = try MetadataZIP(url: url)
-        let root = try extractedRoot(bookID: bookID)
-        try extractResources(from: archive, to: root)
+        let root = try extractedRoot(for: url, bookID: bookID, archive: archive)
         let container = try XMLTreeElement.parse(archive.read("META-INF/container.xml"))
         guard let packagePath = container.all("rootfile").compactMap({ $0["full-path"] }).first else {
             throw EPUBLoadError.invalidPackage
@@ -91,20 +113,40 @@ struct EPUBArchiveLoader {
         return chapters
     }
 
-    nonisolated private static func extractedRoot(bookID: UUID) throws -> URL {
+    /// Reuses extracted resources until the source EPUB changes. A versioned directory also
+    /// prevents a search from deleting resources that an open reader is still displaying.
+    nonisolated private static func extractedRoot(for url: URL, bookID: UUID, archive: MetadataZIP) throws -> URL {
         let cache = try FileManager.default.url(
             for: .cachesDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
             create: true
         )
-        let root = cache
+        let bookRoot = cache
             .appendingPathComponent("BrantlyEPUB", isDirectory: true)
             .appendingPathComponent(bookID.uuidString, isDirectory: true)
-        if FileManager.default.fileExists(atPath: root.path) {
-            try FileManager.default.removeItem(at: root)
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = values?.fileSize ?? 0
+        let modified = (values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0).bitPattern
+        let root = bookRoot.appendingPathComponent("\(size)-\(modified)", isDirectory: true)
+        let completed = root.appendingPathComponent(".complete")
+        if FileManager.default.fileExists(atPath: completed.path) { return root }
+
+        try FileManager.default.createDirectory(at: bookRoot, withIntermediateDirectories: true)
+        let temporary = bookRoot.appendingPathComponent("extracting-" + UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+            try extractResources(from: archive, to: temporary)
+            try Data().write(to: temporary.appendingPathComponent(".complete"), options: .atomic)
+            do {
+                try FileManager.default.moveItem(at: temporary, to: root)
+            } catch where FileManager.default.fileExists(atPath: completed.path) {
+                try? FileManager.default.removeItem(at: temporary)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
         }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
 
@@ -162,6 +204,11 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     var searchResults: [EPUBSearchResult] = []
     var noteText = ""
     var annotations: [EPUBAnnotation] = []
+    var hasSelection = false
+    var selectedText = ""
+    var markupColor = EPUBAnnotationColor.yellow {
+        didSet { applyMarkupTool() }
+    }
     var errorMessage: String?
     /// A passing problem, such as nothing being selected to highlight. Unlike `errorMessage`,
     /// it never replaces the book.
@@ -184,6 +231,7 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     private var loadedPath: String?
     private var pendingScrollY = 0.0
     private var pendingSearch: String?
+    private var annotationStore: ReaderAnnotationStore?
     private var backHistory: [Int] = []
     private var forwardHistory: [Int] = []
 
@@ -202,6 +250,7 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         let pageHandler = EPUBPageMessageHandler()
         configuration.userContentController.add(pageHandler, name: "epubPage")
         configuration.userContentController.add(pageHandler, name: "epubAnnotate")
+        configuration.userContentController.add(pageHandler, name: "epubSelection")
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         pageHandler.session = self
@@ -218,11 +267,11 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         }
     }
 
-    func load(_ book: Book) async {
+    func load(_ book: Book, libraryDirectory: URL) async {
         guard loadedPath != book.filePath else { return }
         loadedPath = book.filePath
         bookID = book.id
-        loadAnnotations()
+        loadAnnotations(libraryDirectory: libraryDirectory)
         isLoading = true
         errorMessage = nil
         do {
@@ -323,56 +372,133 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
 
     /// Marks the current selection with the active tool, or highlights when none is active.
     func highlightSelection() async {
-        let style = markupTool.style ?? "highlight"
+        _ = await markSelection(style: markupTool.style ?? "highlight")
+    }
+
+    @discardableResult
+    func markSelection(style: String) async -> EPUBAnnotation? {
+        let color = markupColor.rawValue
         let script = """
         (() => {
           const selection = window.getSelection();
-          const text = selection ? selection.toString().trim() : '';
-          if (!text || selection.rangeCount === 0) return '';
-          if (!window.__bpWrapRange(selection.getRangeAt(0), '\(style)')) return '';
+          const activeRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+          const range = activeRange && activeRange.toString().trim() ? activeRange : window.__bpSavedRange;
+          const text = range ? range.toString().trim() : '';
+          if (!text || !range) return null;
+          const payload = window.__bpSelectionPayload(range, '\(style)', '\(color)');
+          if (!window.__bpWrapRange(range, '\(style)', '\(color)')) return null;
           selection.removeAllRanges();
-          return text;
+          window.webkit.messageHandlers.epubSelection.postMessage({ hasSelection: false, text: '' });
+          return payload;
         })()
         """
-        guard let quote = try? await webView.evaluateJavaScript(script) as? String, !quote.isEmpty else {
+        guard let payload = try? await webView.evaluateJavaScript(script) as? [String: Any],
+              let annotation = recordMarkup(payload: payload) else {
             noticeMessage = "Select some text in the book first, then choose Mark."
-            return
+            return nil
         }
-        recordMarkup(quote: quote, style: style)
+        return annotation
     }
 
     /// Saves text the page script has already marked.
-    fileprivate func recordMarkup(quote: String, style: String) {
-        guard chapters.indices.contains(chapterIndex) else { return }
+    @discardableResult
+    fileprivate func recordMarkup(payload: [String: Any]) -> EPUBAnnotation? {
+        guard chapters.indices.contains(chapterIndex),
+              let quote = payload["text"] as? String,
+              !quote.isEmpty else { return nil }
         let chapter = chapters[chapterIndex]
-        annotations.append(EPUBAnnotation(
+        let annotation = EPUBAnnotation(
             id: UUID(),
+            bookID: bookID,
             chapterID: chapter.id,
             chapterTitle: chapter.title,
             quote: quote,
             note: "",
             created: Date(),
-            style: style
-        ))
+            style: payload["style"] as? String ?? "highlight",
+            colorHex: payload["color"] as? String ?? markupColor.rawValue,
+            prefix: payload["prefix"] as? String ?? "",
+            suffix: payload["suffix"] as? String ?? "",
+            startPath: payload["startPath"] as? String ?? "",
+            startOffset: (payload["startOffset"] as? NSNumber)?.intValue,
+            endPath: payload["endPath"] as? String ?? "",
+            endOffset: (payload["endOffset"] as? NSNumber)?.intValue
+        )
+        annotations.append(annotation)
+        hasSelection = false
+        selectedText = ""
         persistAnnotations()
+        return annotation
+    }
+
+    func updateAnnotation(
+        id: UUID,
+        note: String,
+        tags: [String],
+        style: String,
+        colorHex: String
+    ) {
+        guard let index = annotations.firstIndex(where: { $0.id == id }) else { return }
+        annotations[index].note = note
+        annotations[index].tags = tags
+        annotations[index].style = style
+        annotations[index].colorHex = colorHex
+        annotations[index].modified = Date()
+        persistAnnotations()
+        savePosition { [weak self] in self?.showCurrentChapter() }
     }
 
     private func applyMarkupTool() {
-        webView.evaluateJavaScript("window.__bpTool = '\(markupTool.style ?? "")';")
+        let script = """
+        window.__bpTool = '\(markupTool.style ?? "")';
+        window.__bpColor = '\(markupColor.rawValue)';
+        """
+        webView.evaluateJavaScript(script)
     }
 
-    /// Defines marking helpers on each page and watches for finished selections, which are
-    /// marked automatically while a tool is active. Wrapping each text node lets a mark span
-    /// paragraphs and styled runs.
+    /// Defines marking helpers on each page and watches for finished selections. Anchors retain
+    /// exact DOM positions and nearby text so a highlight can be recovered after small EPUB edits.
     private static let markupSupportScript = """
     (() => {
       if (window.__bpWrapRange) return;
-      const css = style => style === 'underline'
-        ? 'background:transparent;color:inherit;text-decoration:underline;text-decoration-color:#2f7de1;text-decoration-thickness:2px;text-underline-offset:3px;'
-        : 'background-color:#ffd84d;color:inherit;';
+      const css = (style, color) => style === 'underline'
+        ? 'background:transparent;color:inherit;text-decoration:underline;text-decoration-color:' + color + ';text-decoration-thickness:2px;text-underline-offset:3px;'
+        : 'background-color:' + color + ';color:inherit;';
+      const path = node => {
+        const parts = [];
+        while (node && node !== document.body) {
+          const parent = node.parentNode;
+          if (!parent) return '';
+          parts.unshift(Array.prototype.indexOf.call(parent.childNodes, node));
+          node = parent;
+        }
+        return parts.join('/');
+      };
+      window.__bpNodeAt = value => {
+        if (!value) return null;
+        let node = document.body;
+        for (const part of value.split('/')) {
+          node = node && node.childNodes[Number(part)];
+        }
+        return node || null;
+      };
       window.__bpTool = '';
+      window.__bpColor = '#FFD84D';
       window.__bpCSS = css;
-      window.__bpWrapRange = (range, style) => {
+      window.__bpSelectionPayload = (range, style, color) => ({
+        text: range.toString().trim(),
+        style: style,
+        color: color,
+        prefix: range.startContainer.nodeType === 3
+          ? range.startContainer.nodeValue.slice(Math.max(0, range.startOffset - 40), range.startOffset) : '',
+        suffix: range.endContainer.nodeType === 3
+          ? range.endContainer.nodeValue.slice(range.endOffset, range.endOffset + 40) : '',
+        startPath: path(range.startContainer),
+        startOffset: range.startOffset,
+        endPath: path(range.endContainer),
+        endOffset: range.endOffset
+      });
+      window.__bpWrapRange = (range, style, color) => {
         let nodes = [];
         const root = range.commonAncestorContainer;
         if (root.nodeType === 3) { nodes = [root]; }
@@ -391,27 +517,32 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
           const part = document.createRange();
           part.setStart(node, start); part.setEnd(node, end);
           const mark = document.createElement('mark');
-          mark.setAttribute('style', css(style));
+          mark.setAttribute('style', css(style, color));
           try { part.surroundContents(mark); wrapped = true; } catch (_) {}
         });
         return wrapped;
       };
       let timer = null, pointerDown = false;
       const apply = () => {
-        if (!window.__bpTool || pointerDown) return;
+        if (pointerDown) return;
         const selection = window.getSelection();
         const text = selection ? selection.toString().trim() : '';
-        if (!text || selection.rangeCount === 0) return;
-        const style = window.__bpTool;
-        if (window.__bpWrapRange(selection.getRangeAt(0), style)) {
+        if (text && selection.rangeCount > 0) window.__bpSavedRange = selection.getRangeAt(0).cloneRange();
+        window.webkit.messageHandlers.epubSelection.postMessage({ hasSelection: !!text, text: text });
+        if (!window.__bpTool || !text || selection.rangeCount === 0) return;
+        const range = selection.getRangeAt(0);
+        const payload = window.__bpSelectionPayload(range, window.__bpTool, window.__bpColor);
+        if (window.__bpWrapRange(range, window.__bpTool, window.__bpColor)) {
           selection.removeAllRanges();
-          window.webkit.messageHandlers.epubAnnotate.postMessage({ text: text, style: style });
+          window.webkit.messageHandlers.epubAnnotate.postMessage(payload);
+          window.webkit.messageHandlers.epubSelection.postMessage({ hasSelection: false, text: '' });
         }
       };
-      const schedule = () => { clearTimeout(timer); timer = setTimeout(apply, 700); };
+      const schedule = () => { clearTimeout(timer); timer = setTimeout(apply, 350); };
       document.addEventListener('selectionchange', schedule);
       document.addEventListener('mousedown', () => { pointerDown = true; });
       document.addEventListener('mouseup', () => { pointerDown = false; schedule(); });
+      document.addEventListener('touchend', schedule);
     })();
     """
 
@@ -633,48 +764,114 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
 
     private func applySavedHighlights() {
         guard chapters.indices.contains(chapterIndex) else { return }
-        struct SavedMark: Encodable { let quote: String; let style: String }
+        struct SavedMark: Encodable {
+            let quote: String
+            let style: String
+            let color: String
+            let prefix: String
+            let suffix: String
+            let startPath: String
+            let startOffset: Int?
+            let endPath: String
+            let endOffset: Int?
+        }
         let quotes = annotations
             .filter { $0.chapterID == chapters[chapterIndex].id && !$0.quote.isEmpty }
-            .map { SavedMark(quote: $0.quote, style: $0.style ?? "highlight") }
+            .map {
+                SavedMark(
+                    quote: $0.quote,
+                    style: $0.style ?? "highlight",
+                    color: $0.colorHex ?? EPUBAnnotationColor.yellow.rawValue,
+                    prefix: $0.prefix,
+                    suffix: $0.suffix,
+                    startPath: $0.startPath,
+                    startOffset: $0.startOffset,
+                    endPath: $0.endPath,
+                    endOffset: $0.endOffset
+                )
+            }
         guard !quotes.isEmpty,
               let data = try? JSONEncoder().encode(quotes),
               let json = String(data: data, encoding: .utf8) else { return }
         let script = """
         (() => {
           const quotes = \(json);
-          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-          const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
-          quotes.forEach(item => {
-            for (const node of nodes) {
+          quotes.sort((a, b) =>
+            b.startPath.localeCompare(a.startPath, undefined, { numeric: true }) ||
+            (b.startOffset || 0) - (a.startOffset || 0)
+          );
+          const fallbackRange = item => {
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            while (walker.nextNode()) {
+              const node = walker.currentNode;
               if (!node.parentElement || node.parentElement.tagName === 'MARK') continue;
-              const index = node.nodeValue.indexOf(item.quote);
-              if (index < 0) continue;
-              const range = document.createRange();
-              range.setStart(node, index); range.setEnd(node, index + item.quote.length);
-              const mark = document.createElement('mark');
-              mark.setAttribute('style', window.__bpCSS(item.style));
-              try { range.surroundContents(mark); } catch (_) {}
-              break;
+              let index = node.nodeValue.indexOf(item.quote);
+              while (index >= 0) {
+                const before = node.nodeValue.slice(Math.max(0, index - item.prefix.length), index);
+                const after = node.nodeValue.slice(index + item.quote.length, index + item.quote.length + item.suffix.length);
+                if ((!item.prefix || before.endsWith(item.prefix)) && (!item.suffix || after.startsWith(item.suffix))) {
+                  const range = document.createRange();
+                  range.setStart(node, index);
+                  range.setEnd(node, index + item.quote.length);
+                  return range;
+                }
+                index = node.nodeValue.indexOf(item.quote, index + 1);
+              }
             }
+            return null;
+          };
+          quotes.forEach(item => {
+            let range = null;
+            const start = window.__bpNodeAt(item.startPath);
+            const end = window.__bpNodeAt(item.endPath);
+            if (start && end && item.startOffset != null && item.endOffset != null) {
+              try {
+                range = document.createRange();
+                range.setStart(start, Math.min(item.startOffset, start.length || 0));
+                range.setEnd(end, Math.min(item.endOffset, end.length || 0));
+                if (range.toString().trim() !== item.quote) range = null;
+              } catch (_) { range = null; }
+            }
+            range = range || fallbackRange(item);
+            if (range) window.__bpWrapRange(range, item.style, item.color);
           });
         })()
         """
         webView.evaluateJavaScript(script)
     }
 
-    private func loadAnnotations() {
-        guard let data = UserDefaults.standard.data(forKey: annotationsKey),
-              let saved = try? JSONDecoder().decode([EPUBAnnotation].self, from: data) else {
+    private func loadAnnotations(libraryDirectory: URL) {
+        let store = ReaderAnnotationStore(libraryDirectory: libraryDirectory)
+        annotationStore = store
+        do {
+            let saved = try store.load(bookID: bookID ?? UUID()).filter { $0.format == .epub }
+            if !saved.isEmpty {
+                annotations = saved
+                return
+            }
+            guard let id = bookID,
+                  let data = UserDefaults.standard.data(forKey: annotationsKey),
+                  var legacy = try? JSONDecoder().decode([EPUBAnnotation].self, from: data) else {
+                annotations = []
+                return
+            }
+            for index in legacy.indices { legacy[index].bookID = id }
+            annotations = legacy
+            try store.save(legacy, bookID: id, replacing: .epub)
+            UserDefaults.standard.removeObject(forKey: annotationsKey)
+        } catch {
             annotations = []
-            return
+            noticeMessage = "Your annotations could not be loaded: \(error.localizedDescription)"
         }
-        annotations = saved
     }
 
     private func persistAnnotations() {
-        guard let data = try? JSONEncoder().encode(annotations) else { return }
-        UserDefaults.standard.set(data, forKey: annotationsKey)
+        guard let annotationStore, let bookID else { return }
+        do {
+            try annotationStore.save(annotations, bookID: bookID, replacing: .epub)
+        } catch {
+            noticeMessage = "Your annotations could not be saved: \(error.localizedDescription)"
+        }
     }
 
     private var chapterKey: String { "epub.position.chapter.\(bookID?.uuidString ?? "unknown")" }
@@ -683,12 +880,14 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
 }
 
 struct EPUBReaderView: View {
+    @Environment(LibraryManager.self) private var library
     let book: Book
     @Bindable var session: EPUBReaderSession
     let showNotebook: Bool
     let closeNotebook: () -> Void
     let showChrome: Bool
     @AppStorage(ReadingPaper.storageKey) private var paper = ReadingPaper.white
+    @State private var editingAnnotation: EPUBAnnotation?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -719,6 +918,17 @@ struct EPUBReaderView: View {
                     Picker("Markup tool", selection: $session.markupTool) {
                         ForEach(EPUBMarkupTool.allCases) { tool in
                             Label(tool.rawValue, systemImage: tool.systemImage).tag(tool)
+                        }
+                    }
+                    Divider()
+                    Picker("Highlight color", selection: $session.markupColor) {
+                        ForEach(EPUBAnnotationColor.allCases) { color in
+                            Label {
+                                Text(color.name)
+                            } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(color.color)
+                            }
+                            .tag(color)
                         }
                     }
                 } label: {
@@ -802,14 +1012,40 @@ struct EPUBReaderView: View {
                 }
                 if showNotebook {
                     Divider()
-                    EPUBNotebook(session: session, close: closeNotebook)
+                    EPUBNotebook(
+                        session: session,
+                        close: closeNotebook,
+                        edit: { editingAnnotation = $0 }
+                    )
                         .frame(width: 280)
                 }
             }
         }
-        .task { await session.load(book) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if session.hasSelection {
+                EPUBSelectionActionBar(
+                    session: session,
+                    edit: { editingAnnotation = $0 }
+                )
+            }
+        }
+        .task { await session.load(book, libraryDirectory: library.directory) }
         .onChange(of: paper) { session.setPaper(paper) }
         .onDisappear { session.savePosition() }
+        .sheet(item: $editingAnnotation) { annotation in
+            EPUBAnnotationEditor(
+                annotation: annotation,
+                save: { note, tags, style, colorHex in
+                    session.updateAnnotation(
+                        id: annotation.id,
+                        note: note,
+                        tags: tags,
+                        style: style,
+                        colorHex: colorHex
+                    )
+                }
+            )
+        }
         .alert("EPUB reader", isPresented: Binding(
             get: { session.noticeMessage != nil },
             set: { if !$0 { session.noticeMessage = nil } }
@@ -819,9 +1055,168 @@ struct EPUBReaderView: View {
     }
 }
 
+private struct EPUBSelectionActionBar: View {
+    @Bindable var session: EPUBReaderSession
+    let edit: (EPUBAnnotation) -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(session.selectedText)
+                .font(.caption)
+                .lineLimit(1)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button("Highlight", systemImage: "highlighter") {
+                    Task { await session.markSelection(style: "highlight") }
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Underline", systemImage: "underline") {
+                    Task { await session.markSelection(style: "underline") }
+                }
+                .buttonStyle(.bordered)
+                Button("Add Note", systemImage: "note.text.badge.plus") {
+                    Task {
+                        if let annotation = await session.markSelection(style: "highlight") {
+                            edit(annotation)
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                Menu {
+                    Picker("Highlight color", selection: $session.markupColor) {
+                        ForEach(EPUBAnnotationColor.allCases) { color in
+                            Label {
+                                Text(color.name)
+                            } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(color.color)
+                            }
+                            .tag(color)
+                        }
+                    }
+                } label: {
+                    Label("Color", systemImage: "paintpalette")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.regularMaterial)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
+
+private struct EPUBAnnotationEditor: View {
+    let annotation: EPUBAnnotation
+    let save: (String, [String], String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var note: String
+    @State private var tags: String
+    @State private var style: String
+    @State private var colorHex: String
+
+    init(
+        annotation: EPUBAnnotation,
+        save: @escaping (String, [String], String, String) -> Void
+    ) {
+        self.annotation = annotation
+        self.save = save
+        _note = State(initialValue: annotation.note)
+        _tags = State(initialValue: annotation.tags.joined(separator: ", "))
+        _style = State(initialValue: annotation.style ?? "highlight")
+        _colorHex = State(initialValue: annotation.colorHex ?? EPUBAnnotationColor.yellow.rawValue)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                EPUBAnnotationQuoteSection(
+                    quote: annotation.quote,
+                    chapterTitle: annotation.chapterTitle
+                )
+                EPUBAnnotationDetailsSection(
+                    note: $note,
+                    tags: $tags,
+                    style: $style,
+                    colorHex: $colorHex
+                )
+            }
+            .navigationTitle("Edit Annotation")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        save(
+                            note.trimmingCharacters(in: .whitespacesAndNewlines),
+                            tags.split(separator: ",").map {
+                                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }.filter { !$0.isEmpty },
+                            style,
+                            colorHex
+                        )
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .frame(minWidth: 420, minHeight: 420)
+    }
+}
+
+private struct EPUBAnnotationQuoteSection: View {
+    let quote: String
+    let chapterTitle: String
+
+    var body: some View {
+        Section("Passage") {
+            if quote.isEmpty {
+                Text("Chapter note")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(quote)
+                    .textSelection(.enabled)
+            }
+            LabeledContent("Chapter", value: chapterTitle)
+        }
+    }
+}
+
+private struct EPUBAnnotationDetailsSection: View {
+    @Binding var note: String
+    @Binding var tags: String
+    @Binding var style: String
+    @Binding var colorHex: String
+
+    var body: some View {
+        Section("Annotation") {
+            Picker("Style", selection: $style) {
+                Text("Highlight").tag("highlight")
+                Text("Underline").tag("underline")
+            }
+            Picker("Color", selection: $colorHex) {
+                ForEach(EPUBAnnotationColor.allCases) { color in
+                    Label {
+                        Text(color.name)
+                    } icon: {
+                        Image(systemName: "circle.fill").foregroundStyle(color.color)
+                    }
+                    .tag(color.rawValue)
+                }
+            }
+            TextField("Tags separated by commas", text: $tags)
+            TextEditor(text: $note)
+                .frame(minHeight: 120)
+                .accessibilityLabel("Annotation note")
+        }
+    }
+}
+
 private struct EPUBNotebook: View {
     @Bindable var session: EPUBReaderSession
     let close: () -> Void
+    let edit: (EPUBAnnotation) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -850,9 +1245,21 @@ private struct EPUBNotebook: View {
                     ForEach(session.annotations) { annotation in
                         Button { session.go(to: annotation) } label: {
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(annotation.chapterTitle).font(.caption).foregroundStyle(.secondary)
+                                HStack {
+                                    Circle()
+                                        .fill(Color(hex: annotation.colorHex ?? EPUBAnnotationColor.yellow.rawValue))
+                                        .frame(width: 9, height: 9)
+                                    Text(annotation.chapterTitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                                 if !annotation.quote.isEmpty { Text(annotation.quote).lineLimit(4) }
                                 if !annotation.note.isEmpty { Text(annotation.note).foregroundStyle(.secondary) }
+                                if !annotation.tags.isEmpty {
+                                    Text(annotation.tags.formatted())
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)
@@ -860,7 +1267,10 @@ private struct EPUBNotebook: View {
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            Button("Delete", role: .destructive) { session.deleteAnnotation(annotation) }
+                            Button("Edit annotation", systemImage: "pencil") { edit(annotation) }
+                            Button("Delete", systemImage: "trash", role: .destructive) {
+                                session.deleteAnnotation(annotation)
+                            }
                         }
                     }
                 }
@@ -882,9 +1292,14 @@ private final class EPUBPageMessageHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "epubAnnotate" {
-            guard let body = message.body as? [String: Any], let text = body["text"] as? String,
-                  let style = body["style"] as? String else { return }
-            MainActor.assumeIsolated { session?.recordMarkup(quote: text, style: style) }
+            guard let body = message.body as? [String: Any] else { return }
+            MainActor.assumeIsolated { _ = session?.recordMarkup(payload: body) }
+        } else if message.name == "epubSelection" {
+            guard let body = message.body as? [String: Any] else { return }
+            MainActor.assumeIsolated {
+                session?.hasSelection = body["hasSelection"] as? Bool ?? false
+                session?.selectedText = body["text"] as? String ?? ""
+            }
         } else if let direction = message.body as? String {
             MainActor.assumeIsolated { session?.turnChapter(forward: direction == "next") }
         }

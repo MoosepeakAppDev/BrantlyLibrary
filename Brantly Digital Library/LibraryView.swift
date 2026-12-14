@@ -177,6 +177,9 @@ struct LibraryView: View {
         }
         .sheet(item: $statusBook) { ArticleStatusView(book: $0) }
         .task { await watchedFolder.run(importer: importer, library: library) }
+        .onChange(of: browser.selectedID) { _, selectedID in
+            prefetchDocuments(around: selectedID)
+        }
         .tint(.teal)
         .fileImporter(isPresented: $importer.isPresented, allowedContentTypes: FileImporter.contentTypes, allowsMultipleSelection: true) { result in
             switch result {
@@ -203,6 +206,23 @@ struct LibraryView: View {
         browser.tag = selection.tagName ?? ""
         browser.query = ""
 
+    }
+
+    /// Starts a low-priority cloud fetch before the reader is opened. iPadOS limits this to the
+    /// selected item to protect cellular data and storage; macOS also warms its immediate neighbors.
+    private func prefetchDocuments(around selectedID: UUID?) {
+        let books = filteredBooks
+        guard let selectedID, let selectedIndex = books.firstIndex(where: { $0.id == selectedID }) else { return }
+        #if os(iOS)
+        let indices = selectedIndex...selectedIndex
+        #else
+        let indices = max(books.startIndex, selectedIndex - 1)...min(books.index(before: books.endIndex), selectedIndex + 1)
+        #endif
+        for index in indices {
+            let book = books[index]
+            guard book.hasFile else { continue }
+            CloudFile.prefetch(URL(fileURLWithPath: book.filePath))
+        }
     }
 }
 
@@ -1339,7 +1359,9 @@ private struct BookCard: View {
         .padding(10)
         .background(selected ? Color.teal.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
-        .task(id: library.coverKey(for: book)) { coverImage = await library.coverData(for: book).flatMap(PlatformImage.init(data:)) }
+        .task(id: library.coverKey(for: book)) {
+            coverImage = await library.coverThumbnailData(for: book).flatMap(PlatformImage.init(data:))
+        }
     }
 }
 

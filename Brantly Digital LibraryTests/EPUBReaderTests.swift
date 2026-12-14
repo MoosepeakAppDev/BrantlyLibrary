@@ -35,6 +35,27 @@ struct EPUBReaderTests {
         #expect(EPUBArchiveLoader.safeRelativePath("OPS/text/chapter.xhtml") == "OPS/text/chapter.xhtml")
     }
 
+    @Test func reusesExtractionWhileSourceIsUnchanged() throws {
+        let id = UUID()
+        let epub = try makeEPUB(entries: [
+            "mimetype": Data("application/epub+zip".utf8),
+            "META-INF/container.xml": Data(containerXML.utf8),
+            "OPS/package.opf": Data(packageXML.utf8),
+            "OPS/text/first.xhtml": Data(chapter(title: "First", body: "Cached chapter").utf8),
+            "OPS/text/second.xhtml": Data(chapter(title: "Second", body: "Still cached").utf8)
+        ])
+        defer { try? FileManager.default.removeItem(at: epub.deletingLastPathComponent()) }
+        let first = try EPUBArchiveLoader.load(url: epub, bookID: id)
+        let sentinel = first[0].readAccessURL.appendingPathComponent("reuse-sentinel")
+        try Data("kept".utf8).write(to: sentinel)
+
+        let second = try EPUBArchiveLoader.load(url: epub, bookID: id)
+
+        #expect(first[0].readAccessURL == second[0].readAccessURL)
+        #expect(FileManager.default.fileExists(atPath: sentinel.path))
+        try? FileManager.default.removeItem(at: first[0].readAccessURL.deletingLastPathComponent())
+    }
+
     @Test func annotationRoundTrips() throws {
         let annotation = EPUBAnnotation(
             id: UUID(),

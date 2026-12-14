@@ -5,12 +5,14 @@ struct ResearchSearchView: View {
     /// Primary sources to search; alternate versions are included automatically.
     let books: [Book]
     let scopeName: String
+    let libraryDirectory: URL
     let open: (ResearchPassage) -> Void
     /// Present when a collection is chosen, so hits can be saved to its notebook.
     let addToNotebook: ((ResearchPassage) -> Void)?
 
     @State private var query = ""
     @State private var includeText = true
+    @State private var includeMetadata = true
     @State private var includeAnnotations = true
     @State private var includeNotes = true
     @State private var includeOCR = false
@@ -24,6 +26,7 @@ struct ResearchSearchView: View {
 
     private var scope: SearchScope {
         var scope: SearchScope = []
+        if includeMetadata { scope.insert(.metadata) }
         if includeText { scope.insert(.fullText) }
         if includeAnnotations { scope.insert(.annotations) }
         if includeNotes { scope.insert(.notes) }
@@ -45,6 +48,7 @@ struct ResearchSearchView: View {
                 }
             }
             HStack(spacing: 16) {
+                Toggle("Library records", isOn: $includeMetadata)
                 Toggle("Document text", isOn: $includeText)
                 Toggle("OCR scanned pages", isOn: $includeOCR).disabled(!includeText)
                 Toggle("Highlights & comments", isOn: $includeAnnotations)
@@ -122,7 +126,7 @@ struct ResearchSearchView: View {
         searchID = token
         task = Task {
             do {
-                let result = try await ResearchDocumentIndex().scan(books, query: term, scope: scope, ocr: ocr) { done, total in
+                let result = try await ResearchDocumentIndex().scan(books, query: term, scope: scope, ocr: ocr, libraryDirectory: libraryDirectory) { done, total in
                     if searchID == token { status = "Searching \(done) of \(total)…" }
                 }
                 try Task.checkCancellation()
