@@ -17,30 +17,6 @@ struct EPUBSearchResult: Identifiable {
     let snippet: String
 }
 
-enum EPUBTheme: String, CaseIterable, Identifiable {
-    case light = "Light"
-    case sepia = "Sepia"
-    case dark = "Dark"
-
-    var id: Self { self }
-
-    var background: String {
-        switch self {
-        case .light: "#ffffff"
-        case .sepia: "#f4ecd8"
-        case .dark: "#1c1c1e"
-        }
-    }
-
-    var foreground: String {
-        switch self {
-        case .light: "#202124"
-        case .sepia: "#433422"
-        case .dark: "#e8e8ed"
-        }
-    }
-}
-
 enum EPUBLoadError: LocalizedError {
     case invalidPackage
     case noReadableChapters
@@ -180,7 +156,8 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
     var chapters: [EPUBChapter] = []
     var chapterIndex = 0
     var fontSize = 19
-    var theme = EPUBTheme.light
+    /// Starts from the saved reading paper, which both readers share.
+    var paper = ReadingPaper.current
     var searchText = ""
     var searchResults: [EPUBSearchResult] = []
     var noteText = ""
@@ -303,8 +280,8 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
         applyAppearance()
     }
 
-    func setTheme(_ newTheme: EPUBTheme) {
-        theme = newTheme
+    func setPaper(_ newPaper: ReadingPaper) {
+        paper = newPaper
         applyAppearance()
     }
 
@@ -521,9 +498,9 @@ final class EPUBReaderSession: NSObject, WKNavigationDelegate {
 
     private func applyAppearance() {
         var script = """
-        document.documentElement.style.background='\(theme.background)';
-        document.body.style.background='\(theme.background)';
-        document.body.style.color='\(theme.foreground)';
+        document.documentElement.style.background='\(paper.background)';
+        document.body.style.background='\(paper.background)';
+        document.body.style.color='\(paper.foreground)';
         document.body.style.fontSize='\(fontSize)px';
         document.body.style.lineHeight='1.65';
         document.body.style.boxSizing='border-box';
@@ -710,10 +687,13 @@ struct EPUBReaderView: View {
     @Bindable var session: EPUBReaderSession
     let showNotebook: Bool
     let closeNotebook: () -> Void
+    let showChrome: Bool
+    @AppStorage(ReadingPaper.storageKey) private var paper = ReadingPaper.white
 
     var body: some View {
         VStack(spacing: 0) {
-            EPUBToolbarContainer {
+            if showChrome {
+                EPUBToolbarContainer {
             HStack(spacing: 10) {
                 Button("Back", systemImage: "chevron.backward") { session.goBack() }
                     .disabled(!session.canGoBack)
@@ -735,14 +715,34 @@ struct EPUBReaderView: View {
                 Button("Next chapter", systemImage: "chevron.right") { session.nextChapter() }
                     .disabled(session.chapterIndex + 1 >= session.chapters.count)
                 Divider().frame(height: 18)
+                Menu {
+                    Picker("Markup tool", selection: $session.markupTool) {
+                        ForEach(EPUBMarkupTool.allCases) { tool in
+                            Label(tool.rawValue, systemImage: tool.systemImage).tag(tool)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: session.markupTool.systemImage)
+                        Text(session.markupTool == .off ? "Highlight" : session.markupTool.rawValue)
+                    }
+                }
+                .help("Choose Highlight or Underline, then select text to mark it automatically")
+                Button {
+                    Task { await session.highlightSelection() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "highlighter")
+                        Text("Mark Selection")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Highlight the selected EPUB text")
+                Divider().frame(height: 18)
                 Button("Smaller text", systemImage: "textformat.size.smaller") { session.changeFont(by: -1) }
                 Text("\(session.fontSize) pt").font(.caption.monospacedDigit()).frame(minWidth: 36)
                 Button("Larger text", systemImage: "textformat.size.larger") { session.changeFont(by: 1) }
-                Menu {
-                    ForEach(EPUBTheme.allCases) { theme in
-                        Button(theme.rawValue) { session.setTheme(theme) }
-                    }
-                } label: { Label("Reading theme", systemImage: "circle.lefthalf.filled") }
+                ReadingPaperMenu()
                 if !session.chapters.isEmpty {
                     Slider(
                         value: Binding(
@@ -783,28 +783,15 @@ struct EPUBReaderView: View {
                     .labelStyle(.titleOnly)
                     .fixedSize()
                 }
-                Menu {
-                    Picker("Markup tool", selection: $session.markupTool) {
-                        ForEach(EPUBMarkupTool.allCases) { tool in
-                            Label(tool.rawValue, systemImage: tool.systemImage).tag(tool)
-                        }
-                    }
-                } label: {
-                    Label(session.markupTool == .off ? "Markup" : session.markupTool.rawValue,
-                          systemImage: session.markupTool.systemImage)
-                }
-                .help("Choose Highlight or Underline, then select text to mark it automatically")
-                Button("Mark selection", systemImage: "checkmark.circle") {
-                    Task { await session.highlightSelection() }
-                }
-                .help("Mark the selected text with the active tool, or highlight it")
             }
             }
             .labelStyle(.iconOnly)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(.bar)
-            Divider()
+                .background(.bar)
+                Divider()
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
             HStack(spacing: 0) {
                 ZStack {
                     EPUBWebView(session: session)
@@ -821,6 +808,7 @@ struct EPUBReaderView: View {
             }
         }
         .task { await session.load(book) }
+        .onChange(of: paper) { session.setPaper(paper) }
         .onDisappear { session.savePosition() }
         .alert("EPUB reader", isPresented: Binding(
             get: { session.noticeMessage != nil },

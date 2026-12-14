@@ -227,7 +227,7 @@ final class PDFReaderSession {
     func load(_ book: Book) {
         guard url == nil else { return }
         let fileURL = URL(fileURLWithPath: book.filePath)
-        guard let bytes = try? Data(contentsOf: fileURL), let document = PDFDocument(data: bytes), !document.isLocked else {
+        guard let bytes = try? Data(contentsOf: fileURL), let document = ReadingPaperPageProvider.document(data: bytes), !document.isLocked else {
             errorMessage = "This PDF could not be opened. It may be damaged or password protected."
             return
         }
@@ -251,6 +251,22 @@ final class PDFReaderSession {
         updateScaleState()
         updatePageState()
         refreshEntries()
+    }
+
+    /// Redraws the pages after the reading paper changes. PDFKit keeps showing pages it has
+    /// already drawn, so the document is attached again at the same place and zoom.
+    func refreshPaper() {
+        guard let document = view.document else { return }
+        let destination = view.currentDestination
+        let autoScales = view.autoScales
+        let scale = view.scaleFactor
+        view.document = nil
+        view.document = document
+        view.autoScales = autoScales
+        if !autoScales { view.scaleFactor = scale }
+        if let destination { view.go(to: destination) }
+        updateScaleState()
+        updatePageState()
     }
 
     func reload(_ book: Book) {
@@ -329,7 +345,7 @@ final class PDFReaderSession {
             return true
         } catch {
             for (page, annotation) in additions { page.removeAnnotation(annotation) }
-            if let savedData { view.document = PDFDocument(data: savedData) }
+            if let savedData { view.document = ReadingPaperPageProvider.document(data: savedData) }
             refreshEntries()
             errorMessage = "Could not save annotation: \(error.localizedDescription)"
             return false
@@ -349,7 +365,7 @@ final class PDFReaderSession {
     }
 
     func undoMarkup() {
-        guard let previous = undoHistory.last, let document = PDFDocument(data: previous) else { return }
+        guard let previous = undoHistory.last, let document = ReadingPaperPageProvider.document(data: previous) else { return }
         let page = view.currentPage.flatMap { view.document?.index(for: $0) }
         view.document = document
         if save([], recordUndo: false) {
@@ -411,14 +427,20 @@ struct ReaderView: View {
     let isFocused: Bool
     let toggleFocus: () -> Void
     @State private var editingAnnotation: ReaderEntry?
+    @State private var readerChromeVisible = true
+    @State private var chromeActivity = 0
+    @AppStorage(ReadingPaper.storageKey) private var paper = ReadingPaper.white
 
     var body: some View {
         VStack(spacing: 0) {
+            if !isFocused || readerChromeVisible {
+                ReaderToolbarRow {
             HStack(spacing: 8) {
                 if isFocused {
                     if book.format == .pdf {
                         ReaderZoomControl(session: session)
                         ReaderPageControl(session: session)
+                        ReadingPaperMenu().touchTarget()
                     }
                     Spacer()
                     Text(book.title).font(.headline).lineLimit(1)
@@ -487,6 +509,7 @@ struct ReaderView: View {
                 if book.format == .pdf {
                     ReaderZoomControl(session: session)
                     ReaderPageControl(session: session)
+                    ReadingPaperMenu().touchTarget()
                 }
 
                 Spacer()
@@ -520,8 +543,12 @@ struct ReaderView: View {
                     session.showMetadata = false
                     toggleFocus()
                 } label: {
-                    Label("Focus Reading", systemImage: "arrow.up.left.and.arrow.down.right")
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        Text("Full Reader")
+                    }
                 }
+                .buttonStyle(.borderedProminent)
                 .touchTarget()
                 .help("Show only the reader while preserving markup tools")
                 // On iPadOS Close Reader moves to a bottom bar, leaving this row more room.
@@ -536,9 +563,11 @@ struct ReaderView: View {
                 #endif
                 }
             }
-            .labelStyle(.iconOnly)
-            .padding(10)
-            Divider()
+                }
+                .labelStyle(.iconOnly)
+                Divider()
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
             if book.format == .pdf {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
@@ -650,7 +679,8 @@ struct ReaderView: View {
                         book: book,
                         session: session.epub,
                         showNotebook: session.showNotebook,
-                        closeNotebook: { session.showNotebook = false }
+                        closeNotebook: { session.showNotebook = false },
+                        showChrome: !isFocused || readerChromeVisible
                     )
                     if session.showMetadata {
                         Divider()
@@ -678,11 +708,12 @@ struct ReaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if os(iOS)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !isFocused {
+            if !isFocused || readerChromeVisible {
                 HStack {
                     Spacer()
-                    Button(action: close) {
-                        Label("Close Reader", systemImage: "xmark.circle.fill")
+                    Button(action: isFocused ? toggleFocus : close) {
+                        Label(isFocused ? "Exit Full Reader" : "Close Reader",
+                              systemImage: isFocused ? "arrow.down.right.and.arrow.up.left" : "xmark.circle.fill")
                             .labelStyle(.titleAndIcon)
                     }
                     .buttonStyle(.borderedProminent)
@@ -694,15 +725,54 @@ struct ReaderView: View {
             }
         }
         #endif
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { revealReaderChrome() })
+        .animation(.easeInOut(duration: 0.2), value: readerChromeVisible)
+        .task(id: "\(isFocused)-\(chromeActivity)") {
+            guard isFocused else { return }
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation { readerChromeVisible = false }
+        }
+        .onChange(of: isFocused) { _, focused in
+            readerChromeVisible = true
+            if focused { chromeActivity += 1 }
+        }
         .sheet(item: $editingAnnotation) { AnnotationEditor(session: session, entry: $0) }
         .task { if book.format == .pdf { await session.open(book) } }
+        .onChange(of: paper) { session.refreshPaper() }
         .alert("PDF reader", isPresented: Binding(get: { session.errorMessage != nil }, set: { if !$0 { session.errorMessage = nil } })) {
             Button("OK") { session.errorMessage = nil }
         } message: { Text(session.errorMessage ?? "") }
     }
+
+    private func revealReaderChrome() {
+        guard isFocused else { return }
+        readerChromeVisible = true
+        chromeActivity += 1
+    }
 }
 
 /// Shows "page / total" and opens a small field for jumping to a page.
+/// The reader's toolbar. A narrow iPad pane cannot fit every control, and a row that does not
+/// fit would widen the whole reader past its pane, so there the row scrolls sideways instead.
+private struct ReaderToolbarRow<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        #if os(iOS)
+        ViewThatFits(in: .horizontal) {
+            content.padding(10)
+            ScrollView(.horizontal, showsIndicators: false) {
+                content.padding(10)
+            }
+        }
+        #else
+        content.padding(10)
+        #endif
+    }
+}
+
 private struct ReaderPageControl: View {
     @Bindable var session: PDFReaderSession
     @State private var showing = false

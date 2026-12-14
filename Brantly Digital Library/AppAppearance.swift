@@ -42,6 +42,7 @@ struct AppAppearanceSettingsView: View {
     @AppStorage("appTextColorBlue") private var blue = 0.15
     @AppStorage("appTextColorOpacity") private var opacity = 1.0
     @AppStorage(FileImporter.lookUpKey) private var lookUpMetadataOnImport = true
+    @AppStorage(ReadingPaper.storageKey) private var paper = ReadingPaper.white
 
     private var customColor: Binding<Color> {
         Binding(
@@ -92,6 +93,15 @@ struct AppAppearanceSettingsView: View {
                     .foregroundStyle(mode == AppTextColorMode.custom.rawValue ? customColor.wrappedValue : .primary)
                     .padding(.vertical, 8)
             }
+            Section("Reading") {
+                Picker("Paper", selection: $paper) {
+                    ForEach(ReadingPaper.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(paper.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("Import automation") {
                 Toggle("Automatically find metadata for new imports", isOn: $lookUpMetadataOnImport)
                 Text("When importing one file or a batch, the app extracts embedded metadata and looks up DOI, ISBN, PubMed, or arXiv identifiers for PDF, EPUB, and KEPUB files. A failed lookup never prevents the file from being imported.")
@@ -108,7 +118,7 @@ struct AppAppearanceSettingsView: View {
         }
         .formStyle(.grouped)
         #if os(macOS)
-        .frame(width: 500, height: 430)
+        .frame(width: 500, height: 530)
         #endif
     }
 }

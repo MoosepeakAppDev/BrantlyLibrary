@@ -22,6 +22,7 @@ struct LibraryView: View {
     @State private var conflictBook: Book?
     @State private var sidebarSelection = LibrarySidebarSelection.all
     @State private var statusBook: Book?
+    @State private var columnVisibility = NavigationSplitViewVisibility.all
     /// Sends a DOI or arXiv ID found in an imported PDF to Crossref or arXiv to fill its details.
     @AppStorage(FileImporter.lookUpKey) private var lookUpOnImport = true
     /// File modification dates for the Date Modified sort and column.
@@ -51,7 +52,7 @@ struct LibraryView: View {
         @Bindable var browser = browser
         @Bindable var importer = importer
         @Bindable var library = library
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             LibrarySidebar(
                 books: library.books,
                 projectNames: library.projectNames,
